@@ -1,0 +1,263 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           Int        @id @default(autoincrement())
+  username     String     @unique
+  name         String
+  passwordHash String
+  role         String     // Owner, Admin, Team
+  isActive     Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  auditLogs    AuditLog[]
+}
+
+model SalesPerson {
+  id        Int        @id @default(autoincrement())
+  name      String     @unique
+  phone     String?
+  isActive  Boolean    @default(true)
+  customers Customer[]
+  sales     Sale[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+}
+
+model Brand {
+  id        Int          @id @default(autoincrement())
+  name      String       @unique
+  billCode  String       @unique // e.g. UTC, CT, AG
+  logo      String?      // Base64 string for brand logo
+  types     CementType[]
+}
+
+model CementType {
+  id             Int            @id @default(autoincrement())
+  brandId        Int
+  brand          Brand          @relation(fields: [brandId], references: [id])
+  typeName       String         // e.g. OPC 43, PPC
+  bagSizeKg      Int            @default(50) // Variable bags size
+  bagsPerTon     Int            @default(20)
+  alertThreshold Int            @default(100)
+  hsnCode        String?        // Custom HSN code
+  openingStock   Int            @default(0)
+  prices         Price[]
+  saleItems      SaleItem[]
+  purchaseItems  PurchaseItem[]
+  discounts      DiscountProduct[]
+
+  @@unique([brandId, typeName])
+}
+
+model Price {
+  id           Int        @id @default(autoincrement())
+  cementTypeId Int
+  cementType   CementType @relation(fields: [cementTypeId], references: [id])
+  pricePerBag  Decimal    @db.Decimal(10, 2)
+  pricePerTon  Decimal    @db.Decimal(10, 2)
+  effectiveFrom DateTime   @default(now())
+}
+
+model Customer {
+  id             Int           @id @default(autoincrement())
+  code           String        @unique // e.g. JVC0001
+  name           String
+  phone          String
+  phoneSecondary String?
+  address        String
+  gstin          String?
+  customerType   String        @default("Retailer") // Builder, Retailer, etc.
+  creditLimit    Decimal       @default(0) @db.Decimal(12, 2)
+  openingBalance Decimal       @default(0) @db.Decimal(12, 2)
+  balance        Decimal       @default(0) @db.Decimal(12, 2) // OpeningBalance + Sales - Transactions
+  isActive       Boolean       @default(true)
+  notes          String?
+  salespersonId  Int?
+  salesperson    SalesPerson?  @relation(fields: [salespersonId], references: [id])
+  sales          Sale[]
+  purchases      Purchase[]    // Optional link for direct delivery loading
+  transactions   Transaction[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+}
+
+model Seller {
+  id             Int           @id @default(autoincrement())
+  code           String        @unique // e.g. JVS0001
+  name           String
+  phone          String
+  address        String
+  gstin          String?
+  brandsSupplied String?        // comma-separated list of brand names
+  isActive       Boolean       @default(true)
+  notes          String?
+  balance        Decimal       @default(0) @db.Decimal(12, 2) // Outstanding we owe
+  openingBalance Decimal       @default(0) @db.Decimal(12, 2)
+  debitLimit     Decimal       @default(0) @db.Decimal(12, 2)
+  email          String?
+  purchases      Purchase[]
+  discounts      Discount[]
+  transactions   Transaction[] // Links to payments/transactions
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+}
+
+model Discount {
+  id                Int        @id @default(autoincrement())
+  name              String     // campaign name/remark
+  sellerId          Int
+  seller            Seller     @relation(fields: [sellerId], references: [id])
+  fromDate          DateTime
+  toDate            DateTime
+  discountVal       Decimal    @db.Decimal(10, 2) // discount value per bag
+  despatchLocations String?    // Comma-separated list of selected Despatch Location names
+  createdBy         String
+  createdAt         DateTime   @default(now())
+  products     DiscountProduct[]
+  purchases    Purchase[]
+}
+
+model DiscountProduct {
+  id           Int        @id @default(autoincrement())
+  discountId   Int
+  discount     Discount   @relation(fields: [discountId], references: [id], onDelete: Cascade)
+  cementTypeId Int
+  cementType   CementType @relation(fields: [cementTypeId], references: [id])
+
+  @@unique([discountId, cementTypeId])
+}
+
+model Sale {
+  id             Int          @id @default(autoincrement())
+  classification String       // AA or JV
+  entryNo        String       @unique // e.g. JV/2026/07/CT01
+  customerId     Int
+  customer       Customer     @relation(fields: [customerId], references: [id])
+  date           DateTime     @default(now())
+  totalAmount    Decimal      @db.Decimal(12, 2)
+  notes          String?
+  vehicleNo      String?
+  remarks        String?
+  despatchFrom   String?
+  freightRate    Decimal      @default(0) @db.Decimal(10, 2)
+  unloadingRate  Decimal      @default(0) @db.Decimal(10, 2)
+  salespersonId  Int?
+  salesperson    SalesPerson? @relation(fields: [salespersonId], references: [id])
+  createdBy      String       // staff username
+  createdAt      DateTime     @default(now())
+  items          SaleItem[]
+}
+
+model SaleItem {
+  id           Int        @id @default(autoincrement())
+  saleId       Int
+  sale         Sale       @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  cementTypeId Int
+  cementType   CementType @relation(fields: [cementTypeId], references: [id])
+  qtyBags      Int
+  qtyTons      Decimal    @db.Decimal(10, 2)
+  ratePerBag   Decimal    @db.Decimal(10, 2)
+  subtotal     Decimal    @db.Decimal(12, 2)
+}
+
+model Purchase {
+  id             Int            @id @default(autoincrement())
+  classification String         // AA or JV
+  entryNo        String         @unique // e.g. JV/2026/07/P001
+  invoiceNo      String?        // Supplier's invoice number
+  sellerId       Int
+  seller         Seller         @relation(fields: [sellerId], references: [id])
+  customerId     Int?           // Optional for direct loading
+  customer       Customer?      @relation(fields: [customerId], references: [id])
+  date           DateTime       @default(now())
+  totalAmount    Decimal        @db.Decimal(12, 2)
+  discountId     Int?
+  discount       Discount?      @relation(fields: [discountId], references: [id])
+  discountedAmount Decimal      @db.Decimal(12, 2)
+  vehicleNo      String         // Delivery truck plate number
+  despatchFrom   String?        // Selected loading location name
+  notes          String?
+  remarks        String?
+  createdBy      String         // staff username
+  createdAt      DateTime       @default(now())
+  items          PurchaseItem[]
+}
+
+model PurchaseItem {
+  id           Int        @id @default(autoincrement())
+  purchaseId   Int
+  purchase     Purchase   @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  cementTypeId Int
+  cementType   CementType @relation(fields: [cementTypeId], references: [id])
+  qtyBags      Int
+  qtyTons      Decimal    @db.Decimal(10, 2)
+  costPerBag   Decimal    @db.Decimal(10, 2)
+  subtotal     Decimal    @db.Decimal(12, 2)
+}
+
+model Transaction {
+  id             Int          @id @default(autoincrement())
+  classification String       // AA or JV
+  customerId     Int
+  customer       Customer     @relation(fields: [customerId], references: [id])
+  date           DateTime     @default(now())
+  amount         Decimal      @db.Decimal(12, 2)
+  mode           String       // NEFT, Cash, Cheque, UPI
+  bankName       String?      // e.g. HDFC Bank, SBI Bank, etc.
+  reference      String?      // UTR number, cheque number, etc.
+  notes          String?
+  createdBy      String       // staff username
+  createdAt      DateTime     @default(now())
+  sellerId       Int?
+  seller         Seller?      @relation(fields: [sellerId], references: [id])
+  bankAccountId  Int?
+  bankAccount    BankAccount? @relation(fields: [bankAccountId], references: [id])
+}
+
+model BankAccount {
+  id            Int           @id @default(autoincrement())
+  accountName   String
+  bankName      String
+  branch        String
+  accountNumber String
+  ifscCode      String
+  type          String        // "SOURCE" or "RECEIVER"
+  openingBalance Decimal       @default(0) @db.Decimal(12, 2)
+  transactions  Transaction[]
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+}
+
+model DespatchLocation {
+  id           Int      @id @default(autoincrement())
+  name         String   @unique
+  address      String?
+  openingStock Int      @default(0)
+  createdAt    DateTime @default(now())
+}
+
+model Settings {
+  id    Int    @id @default(autoincrement())
+  key   String @unique
+  value String
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  user      User?    @relation(fields: [userId], references: [id])
+  action    String
+  details   String
+  timestamp DateTime @default(now())
+}
+

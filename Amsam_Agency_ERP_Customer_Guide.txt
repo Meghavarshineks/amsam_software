@@ -1,0 +1,280 @@
+AMSAM AGENCY ERP — CUSTOMER SETUP & USER GUIDE
+================================================
+Software by Antigravity | For: Amsam Agency / JV Traders
+Version 1.0 | July 2026
+================================================
+
+
+BEFORE YOU START — WHAT YOU NEED
+---------------------------------
+Before installing the software, make sure the following are ready on your computer:
+
+  1. Windows 10 or Windows 11 (64-bit)
+  2. PostgreSQL Database Software — must be installed separately (instructions below)
+  3. The installer folder: "AmsamAgencyERP-win32-x64"
+
+The software runs FULLY OFFLINE on your own computer.
+No internet connection is needed after setup.
+
+
+================================================
+PART 1: INSTALL POSTGRESQL DATABASE (ONE-TIME SETUP)
+================================================
+
+The software stores all your data (customers, sales, accounts) in a database
+called PostgreSQL. You need to install this first.
+
+Step 1: Download PostgreSQL
+   - Go to: https://www.postgresql.org/download/windows/
+   - Click "Download the installer"
+   - Choose version 16 or 17, Windows x86-64
+   - Download and run the installer
+
+Step 2: During Installation
+   - Click Next on all screens
+   - When asked to set a password for the "postgres" user,
+     enter exactly: Vinayaga@4401
+     (This password is important — do not change it)
+   - Keep the port number as: 5432
+   - Finish the installation
+
+Step 3: Create the Database
+   - After installation, find "pgAdmin 4" in your Start Menu and open it
+   - It will open in your browser
+   - In the left panel, right-click on "PostgreSQL 16" (or 17)
+   - Click "Connect"  →  enter your password: Vinayaga@4401
+   - Right-click "Databases"  →  click "Create"  →  click "Database..."
+   - In the "Database" field, type exactly: amsam_db
+   - Click "Save"
+
+Your database is now ready.
+
+
+================================================
+PART 2: RUNNING THE SOFTWARE
+================================================
+
+Step 1: Copy the folder "AmsamAgencyERP-win32-x64" onto your computer (for example, in your C: or D: drive).
+
+Step 2: Inside the folder, locate the file named "AmsamAgencyERP.exe".
+
+Step 3: Right-click "AmsamAgencyERP.exe" and choose "Send to" -> "Desktop (create shortcut)". This will create a handy icon on your desktop to open the ERP app.
+
+Step 4: Double-click the shortcut to start the software.
+
+
+================================================
+PART 3: FIRST-TIME STARTUP
+================================================
+
+When you open the software for the first time:
+
+  1. A login screen will appear
+  2. Select your Role from the dropdown (Owner / Admin / Team)
+  3. Enter your Username and Password (provided separately by your admin)
+  4. Click "Login"
+
+The software will load and show the main dashboard.
+
+NOTE: The backend server starts automatically when you open the app.
+      Wait about 5–10 seconds on first launch for it to connect fully.
+      If you see "Failed to load data", wait a moment and try refreshing.
+
+
+================================================
+PART 4: DAILY USE — MAIN SECTIONS
+================================================
+
+The software has tabs along the left side. Here is what each one does:
+
+┌─────────────────────────────────────────────────────────────┐
+│ TAB              │ WHAT IT IS FOR                           │
+├─────────────────────────────────────────────────────────────┤
+│ Dashboard        │ Summary of today's sales, collections,  │
+│                  │ outstanding balances, and charts         │
+├─────────────────────────────────────────────────────────────┤
+│ Sales            │ Record cement sales to customers.        │
+│                  │ Each entry creates an invoice            │
+├─────────────────────────────────────────────────────────────┤
+│ Purchases        │ Record cement purchased from suppliers   │
+├─────────────────────────────────────────────────────────────┤
+│ Customer Ledger  │ View full account statement for any      │
+│                  │ customer — sales, payments, balance       │
+├─────────────────────────────────────────────────────────────┤
+│ Receipts         │ Record money received from customers     │
+│                  │ (cash, bank transfer, UPI, cheque)       │
+├─────────────────────────────────────────────────────────────┤
+│ Supplier Ledger  │ View account statement for suppliers     │
+├─────────────────────────────────────────────────────────────┤
+│ Supplier Payment │ Record payments made to suppliers        │
+├─────────────────────────────────────────────────────────────┤
+│ Bank Accounts    │ View bank ledger and transaction history │
+├─────────────────────────────────────────────────────────────┤
+│ Discounts        │ Manage supplier discount campaigns       │
+├─────────────────────────────────────────────────────────────┤
+│ Profit Report    │ View profit and margin analysis          │
+│                  │ (Owner/Admin only)                       │
+├─────────────────────────────────────────────────────────────┤
+│ Customers        │ Add / Edit / Delete customer records     │
+├─────────────────────────────────────────────────────────────┤
+│ Suppliers        │ Add / Edit / Delete supplier records     │
+├─────────────────────────────────────────────────────────────┤
+│ Products         │ Manage cement brands and grades          │
+├─────────────────────────────────────────────────────────────┤
+│ Settings         │ Company details, backup, user management │
+└─────────────────────────────────────────────────────────────┘
+
+
+HOW TO RECORD A SALE
+---------------------
+  1. Click "Sales" in the left menu
+  2. Click the "+ Add Sale" button (top right)
+  3. Fill in:
+       - Date
+       - Customer name (select from dropdown)
+       - Brand and Type (select from dropdown)
+       - Number of Bags
+       - Rate per Bag
+       - Vehicle Number (optional)
+  4. Click Save
+  → The customer's outstanding balance updates automatically
+
+HOW TO RECORD A RECEIPT (PAYMENT FROM CUSTOMER)
+-------------------------------------------------
+  1. Click "Receipts" in the left menu
+  2. Click "+ Add Receipt"
+  3. Select the Customer, enter the Amount
+  4. Select payment mode: Cash / NEFT / UPI / Cheque
+  5. Enter reference number if available (UTR, cheque no.)
+  6. Click Save
+  → The customer balance reduces automatically
+
+HOW TO PRINT A CUSTOMER LEDGER AS PDF
+---------------------------------------
+  1. Click "Customer Ledger"
+  2. Select the customer from the dropdown
+  3. Set a date range if needed
+  4. Click the "Save PDF" button
+  5. Choose where to save the file
+  → A PDF will be saved to your chosen location
+
+
+================================================
+PART 5: BACKUP — IMPORTANT, DO THIS REGULARLY
+================================================
+
+Your data is backed up in TWO ways:
+
+AUTOMATIC BACKUP (happens every day at 11:00 AM automatically):
+  - SQL database backup saved to: D:\Backups\
+  - Excel backup saved to the same folder
+  - Old backups older than 30 days are deleted automatically
+
+MANUAL BACKUP (do this before shutting down):
+  1. Go to Settings → Backup
+  2. Click "Run Backup Now"
+  3. A success message will confirm the backup was saved
+
+WHERE ARE THE BACKUP FILES?
+  - Default location: D:\Backups\
+  - Files are named: amsam_db_backup_[date].sql
+                     amsam_excel_backup_[date].xlsx
+
+RESTORING FROM BACKUP:
+  - Only do this if data is lost
+  - Go to Settings → Backup → Import/Restore
+  - Select the Excel backup file (.xlsx)
+  - Click Restore
+
+IMPORTANT: The Excel backup file can restore ALL your data.
+           Keep a copy of it on a USB drive or Google Drive for safety.
+
+
+================================================
+PART 6: ADDING NEW STAFF USERS
+================================================
+
+Only the Owner account can create new users.
+
+  1. Go to Settings → User Management
+  2. Click "Add New User"
+  3. Enter username, password, and select role:
+       - Owner  : Full access to everything including profit data
+       - Admin  : Full access except user management
+       - Team   : Limited access (no profit, no sensitive reports)
+  4. Click Save
+
+Staff can log in with their own username and password.
+
+
+================================================
+PART 7: TROUBLESHOOTING
+================================================
+
+PROBLEM: "Cannot connect to server" or data not loading
+  FIX:  - Wait 15 seconds and try again (server is still starting)
+         - Make sure PostgreSQL service is running:
+           Open Task Manager → Services tab → find "postgresql-x64-16"
+           → it should say "Running"
+         - If not running: Open Start Menu → search "Services"
+           → find PostgreSQL → right-click → Start
+
+PROBLEM: Software opens but shows blank screen
+  FIX:  - Close the app completely
+         - Wait 10 seconds
+         - Open again from the Desktop shortcut
+
+PROBLEM: Login fails even with correct password
+  FIX:  - Make sure the Role dropdown matches your account type
+         - Passwords are case-sensitive (capital letters matter)
+         - Contact your admin to reset the password
+
+PROBLEM: Backup fails
+  FIX:  - Make sure the folder D:\Backups\ exists
+           (create it manually if it does not)
+         - Make sure PostgreSQL is running (see above)
+
+PROBLEM: PDF does not save
+  FIX:  - Choose a different save location (e.g. Desktop)
+         - Make sure you have write permission for the folder
+
+PROBLEM: Software runs slowly after many records
+  FIX:  - Restart the software once a day
+         - Ensure at least 4GB RAM is available on the computer
+
+
+================================================
+PART 8: IMPORTANT NOTES
+================================================
+
+  • This software works ONLY on the computer it is installed on.
+    It does NOT sync with other computers automatically.
+
+  • DO NOT delete the PostgreSQL software from your computer.
+    Without it, this ERP will not start.
+
+  • The software is designed for ONE company at a time.
+    JV Book (JV classification) and AA Book (AA classification)
+    are separate sets of records within the same software.
+
+  • If you get a new computer, contact your software provider
+    to migrate the data.
+
+  • For any issues not covered above, contact:
+    Antigravity Support
+
+
+================================================
+CONTACT & SUPPORT
+================================================
+
+Software Developed by: Antigravity
+For:                   Amsam Agency / JV Traders
+                       Thangasalai Street,
+                       Punjai Pulliampatti - 638459
+
+Support Contact:       [Your phone/email here]
+
+================================================
+END OF DOCUMENT
+================================================

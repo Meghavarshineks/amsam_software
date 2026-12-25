@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Amsam ERP - Deployment, Installation & Maintenance Guide</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;700;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --primary: #1E5FA8;
+            --secondary: #10B981;
+            --warning: #F59E0B;
+            --danger: #EF4444;
+            --text-main: #1E293B;
+            --text-muted: #64748B;
+            --bg-body: #F8FAFC;
+            --bg-card: #FFFFFF;
+            --border: #E2E8F0;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-body);
+            color: var(--text-main);
+            line-height: 1.6;
+            padding: 40px 20px;
+        }
+
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.03);
+            padding: 50px;
+        }
+
+        header {
+            border-bottom: 2px solid var(--primary);
+            padding-bottom: 30px;
+            margin-bottom: 40px;
+        }
+
+        .logo-area {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            margin-bottom: 20px;
+        }
+
+        .logo-circle {
+            width: 50px;
+            height: 50px;
+            background: var(--primary);
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-family: 'Outfit', sans-serif;
+            font-weight: 800;
+            font-size: 24px;
+        }
+
+        h1 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 32px;
+            color: var(--primary);
+            font-weight: 800;
+            margin-bottom: 8px;
+        }
+
+        .subtitle {
+            font-size: 14px;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            font-weight: 600;
+        }
+
+        h2 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 22px;
+            color: var(--primary);
+            margin-top: 40px;
+            margin-bottom: 16px;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 8px;
+        }
+
+        h3 {
+            font-size: 16px;
+            color: var(--text-main);
+            margin: 20px 0 10px 0;
+            font-weight: 700;
+        }
+
+        p {
+            margin-bottom: 16px;
+            color: #334155;
+        }
+
+        ul, ol {
+            margin-bottom: 20px;
+            padding-left: 24px;
+        }
+
+        li {
+            margin-bottom: 8px;
+            color: #334155;
+        }
+
+        .highlight-box {
+            background-color: #EFF6FF;
+            border-left: 4px solid var(--primary);
+            padding: 20px;
+            border-radius: 8px;
+            margin: 24px 0;
+        }
+
+        .warning-box {
+            background-color: #FFFBEB;
+            border-left: 4px solid var(--warning);
+            padding: 20px;
+            border-radius: 8px;
+            margin: 24px 0;
+        }
+
+        .danger-box {
+            background-color: #FEF2F2;
+            border-left: 4px solid var(--danger);
+            padding: 20px;
+            border-radius: 8px;
+            margin: 24px 0;
+        }
+
+        .box-title {
+            font-weight: 700;
+            margin-bottom: 6px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        code {
+            font-family: monospace;
+            background: #F1F5F9;
+            padding: 2px 6px;
+            border-radius: 4px;
+            color: var(--danger);
+            font-size: 14px;
+        }
+
+        pre {
+            background: #0F172A;
+            color: #F8FAFC;
+            padding: 20px;
+            border-radius: 8px;
+            overflow-x: auto;
+            margin-bottom: 20px;
+            font-family: monospace;
+            font-size: 14px;
+        }
+
+        .step-badge {
+            background: var(--primary);
+            color: white;
+            font-size: 11px;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-weight: 700;
+            margin-right: 8px;
+            vertical-align: middle;
+            text-transform: uppercase;
+        }
+
+        /* Print media styles */
+        @media print {
+            body {
+                background: white;
+                padding: 0;
+            }
+            .container {
+                box-shadow: none;
+                border: none;
+                padding: 0;
+            }
+            h2 {
+                page-break-before: always;
+            }
+            .no-print {
+                display: none;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <header>
+            <div class="logo-area">
+                <div class="logo-circle">A</div>
+                <div>
+                    <h1>AMSAM ERP DEPLOYMENT HANDBOOK</h1>
+                    <div class="subtitle">System Installation & Network Configuration Playbook</div>
+                </div>
+            </div>
+            <p style="margin: 0; font-size: 14px; color: var(--text-muted);">Prepared for: Amsam Agency Integration Team | Date of Document: July 2026</p>
+        </header>
+
+        <p>This handbook serves as the official deployment guide for installing, configuring, and maintaining the Amsam ERP software. Follow this checklist step-by-step to set up the main database server, configure network terminals for staff, and establish automated cloud database backups.</p>
+
+        <div class="highlight-box">
+            <div class="box-title">ℹ️ Deployment Architecture</div>
+            <p style="margin-bottom: 0;">The system uses a <strong>Client-Server LAN Architecture</strong>. The primary database runs on the main desktop (acting as the Local Host Server). Other staff computers connect directly to this Server's database API via the local network Wi-Fi/Ethernet router.</p>
+        </div>
+
+        <h2>1. Main Desktop (Server) Database Installation</h2>
+        <p>The server desktop stores the central database and manages the core processes. Follow these installation steps on the primary computer:</p>
+
+        <h3><span class="step-badge">Step A</span>Install PostgreSQL Database</h3>
+        <ol>
+            <li>Go to the official PostgreSQL website and download the Windows installer for <strong>PostgreSQL 15 or 16</strong>.</li>
+            <li>Run the installer. During the setup wizard:
+                <ul>
+                    <li>Keep the default installation port: <code>5432</code>.</li>
+                    <li>Set a secure password for the database superuser (<code>postgres</code>). Record this password safely.</li>
+                </ul>
+            </li>
+            <li>Upon completion, open pgAdmin 4 (database manager app) and create a database named <code>amsam_db</code>.</li>
+        </ol>
+
+        <h3><span class="step-badge">Step B</span>Configure Backend Environment File</h3>
+        <p>In the backend server installation directory, open the <code>.env</code> file in a text editor and configure the database connection string:</p>
+        <pre>DATABASE_URL="postgresql://postgres:&lt;your_password&gt;@localhost:5432/amsam_db"
+PORT=3001</pre>
+
+        <h3><span class="step-badge">Step C</span>Initialize Database Tables</h3>
+        <p>Run the deployment script in the directory terminal to build all database tables and seed configurations:</p>
+        <pre>npx prisma migrate deploy</pre>
+
+        <h2>2. Configure Windows Defender Firewall</h2>
+        <p>By default, Windows Firewall blocks incoming network traffic. You must configure the firewall on the Main Desktop Server to allow staff computers to connect:</p>
+
+        <ol>
+            <li>Open the Windows Start Menu, search for <strong>"Windows Defender Firewall with Advanced Security"</strong>, and open it.</li>
+            <li>Click on <strong>Inbound Rules</strong> in the left-hand navigation pane.</li>
+            <li>In the right-hand panel, click <strong>New Rule...</strong>.</li>
+            <li>In the rule wizard, select <strong>Port</strong> and click Next.</li>
+            <li>Select <strong>TCP</strong> and input <code>3001</code> in <strong>Specific local ports</strong>, then click Next.</li>
+            <li>Select <strong>Allow the connection</strong> and click Next.</li>
+            <li>Leave Domain, Private, and Public checkboxes selected, then click Next.</li>
+            <li>Name the rule <code>Amsam ERP LAN Server</code> and click Finish.</li>
+        </ol>
+
+        <div class="warning-box">
+            <div class="box-title">⚠️ Network Security Warning</div>
+            <p style="margin-bottom: 0;">Only configure this rule on Private or Domain office networks. Ensure your office Wi-Fi is secure and password-protected to prevent unauthorized access to the database.</p>
+        </div>
+
+        <h2>3. Connect Team Laptops to the Server</h2>
+        <p>Follow these steps on each staff laptop to connect them to the shared server database:</p>
+
+        <h3><span class="step-badge">Step A</span>Find the Server's Local IP Address</h3>
+        <ol>
+            <li>On the **Main Desktop Server**, open the Command Prompt (type <code>cmd</code> in start menu).</li>
+            <li>Run the command: <code>ipconfig</code></li>
+            <li>Locate the active connection (usually *Wireless LAN adapter Wi-Fi* or *Ethernet adapter*).</li>
+            <li>Find the line marked <strong>IPv4 Address</strong> (for example: <code>192.168.1.100</code>). Copy this IP.</li>
+        </ol>
+
+        <h3><span class="step-badge">Step B</span>Configure the Client App</h3>
+        <ol>
+            <li>Install and open the ERP application on the team member's laptop.</li>
+            <li>Log in using standard credentials (e.g. Username: <code>Punitha</code> / Password: <code>Amsam@123</code>).</li>
+            <li>Click on the <strong>Settings</strong> tab, and open the <strong>Network Server Config</strong> section.</li>
+            <li>Update the Target Server Endpoint to point to the Server IP:
+                <ul>
+                    <li>Replace: <code>http://localhost:3001/api</code></li>
+                    <li>With: <code>http://192.168.1.100:3001/api</code> <em>(Insert your Server IP)</em></li>
+                </ul>
+            </li>
+            <li>Click <strong>Update Network Target</strong>. The client app will reload and immediately load live data from the server.</li>
+        </ol>
+
+        <h2>4. Cloud Synchronization & Backups</h2>
+        <p>Ensure data redundancy to protect against hardware crashes or drive failure:</p>
+
+        <h3>Setup Automated Cloud Uploads</h3>
+        <ol>
+            <li>Install **Google Drive for Desktop** or **OneDrive** on the Main Desktop Server.</li>
+            <li>Open the ERP **Settings** tab and go to **Automated DB & Excel Backups**.</li>
+            <li>Set the **Cloud Synchronized folder path** to your Google Drive location (for example: <code>G:\My Drive\AmsamBackups</code>).</li>
+            <li>Save the configuration. Every day, the system will save an SQL database dump and an Excel file to this cloud directory.</li>
+        </ol>
+
+        <div class="danger-box">
+            <div class="box-title">🚨 System Restore Protocol</div>
+            <p style="margin-bottom: 0;">In case of a server crash, install the app on a new desktop, log in as Admin, and go to **Settings** -> **Excel Backup & Restore**. Upload the latest exported Excel file to completely restore your tables and balances in seconds.</p>
+        </div>
+
+        <h2>5. Handover Checklist</h2>
+        <p>Run these final checks before handing over the system to build absolute confidence:</p>
+        <ul>
+            <li><input type="checkbox" checked disabled> Check database tables connect and load.</li>
+            <li><input type="checkbox" checked disabled> Check user roles (`Janaa_Krishnan`, `Meghavarshine`, `Punitha`) login correctly.</li>
+            <li><input type="checkbox" checked disabled> Confirm "JV" book classification labels are completely hidden for JV-only users.</li>
+            <li><input type="checkbox" checked disabled> Verify ledger statement downloads generate A4 PDFs directly to local files.</li>
+            <li><input type="checkbox" checked disabled> Trigger a manual backup to confirm file creation in `D:\Backups\`.</li>
+        </ul>
+    </div>
+
+</body>
+</html>

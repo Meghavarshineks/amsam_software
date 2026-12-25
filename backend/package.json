@@ -1,0 +1,26 @@
+{
+  "name": "amsam-backend",
+  "version": "1.0.0",
+  "description": "Backend API server for Amsam Agency ERP",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "dev": "nodemon server.js",
+    "start": "node server.js",
+    "clean-duplicates": "node clean-duplicate-purchases.js",
+    "clean-duplicates:fix": "node clean-duplicate-purchases.js --fix",
+    "db:migrate": "npx prisma migrate dev",
+    "db:generate": "npx prisma generate"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.15.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.2",
+    "prisma": "^5.15.0"
+  }
+}
