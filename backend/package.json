@@ -10,7 +10,8 @@
     "clean-duplicates": "node clean-duplicate-purchases.js",
     "clean-duplicates:fix": "node clean-duplicate-purchases.js --fix",
     "db:migrate": "npx prisma migrate dev",
-    "db:generate": "npx prisma generate"
+    "db:generate": "npx prisma generate",
+    "postinstall": "prisma generate"
   },
   "dependencies": {
     "@prisma/client": "^5.15.0",

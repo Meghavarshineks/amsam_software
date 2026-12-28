@@ -170,17 +170,42 @@ function App() {
     return localStorage.getItem('amsam_api_base') || 'http://localhost:3001/api';
   });
   const [currentUser, setCurrentUser] = useState(null); // Logged in user details
+  const [authToken, setAuthToken] = useState(() => sessionStorage.getItem('amsam_auth_token') || null);
+
   useEffect(() => {
-    if (currentUser) {
-      axios.defaults.headers.common['x-user-username'] = currentUser.username;
-      axios.defaults.headers.common['x-user-role'] = currentUser.role || 'Team';
-      axios.defaults.headers.common['x-user-name'] = currentUser.name || currentUser.username;
+    if (authToken) {
+      axios.defaults.headers.common['Authorization'] = `Bearer ${authToken}`;
     } else {
-      delete axios.defaults.headers.common['x-user-username'];
-      delete axios.defaults.headers.common['x-user-role'];
-      delete axios.defaults.headers.common['x-user-name'];
+      delete axios.defaults.headers.common['Authorization'];
     }
-  }, [currentUser]);
+    // Never send spoofable x-user-* identity headers; backend derives identity strictly from JWT
+    delete axios.defaults.headers.common['x-user-username'];
+    delete axios.defaults.headers.common['x-user-role'];
+    delete axios.defaults.headers.common['x-user-name'];
+  }, [authToken]);
+
+  useEffect(() => {
+    const interceptorId = axios.interceptors.response.use(
+      response => response,
+      error => {
+        const isAuthVerify = error.config?.url?.includes('/auth/verify');
+        if (error.response?.status === 401 && !isAuthVerify) {
+          sessionStorage.removeItem('amsam_auth_token');
+          delete axios.defaults.headers.common['Authorization'];
+          setAuthToken(null);
+          setCurrentUser(null);
+          setRole('Team');
+          setActiveTab('0');
+          notification.warning({
+            message: 'Session Expired',
+            description: 'Please sign in again to continue.'
+          });
+        }
+        return Promise.reject(error);
+      }
+    );
+    return () => axios.interceptors.response.eject(interceptorId);
+  }, []);
 
   const [dailyReportAlertPending, setDailyReportAlertPending] = useState(false);
   const [auditLogs, setAuditLogs] = useState([]);
@@ -248,15 +273,16 @@ function App() {
 
   const [salespersons, setSalespersons] = useState([]);
   
-  const [appUsers, setAppUsers] = useState(() => {
-    const saved = localStorage.getItem('amsam_users');
-    // Secret users (Janaa_Krishnan, Meghavarshine, Punitha) are verified via the backend .env
-    // Only general staff accounts live in localStorage
-    return saved ? JSON.parse(saved) : [
-      { username: 'JVmegha', role: 'Owner', password: 'password123' },
-      { username: 'priya', role: 'Team', password: 'password123' }
-    ];
-  });
+  const [appUsers, setAppUsers] = useState([]);
+
+  const fetchUsers = async () => {
+    try {
+      const res = await axios.get(`${apiBase}/users`);
+      setAppUsers(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error('Failed to fetch users:', err);
+    }
+  };
 
   const [registerVisible, setRegisterVisible] = useState(false);
 
@@ -369,9 +395,11 @@ function App() {
   const [outstandingDateRange, setOutstandingDateRange] = useState(null);
 
   // Profit / Loss Filter States
-  const [plFilterMode, setPlFilterMode] = useState('range'); // 'all', 'range', 'month', 'upto'
+  const [plFilterMode, setPlFilterMode] = useState('range'); // 'all', 'range', 'day', 'month', 'year', 'upto'
   const [plDateRange, setPlDateRange] = useState([dayjs().startOf('month'), dayjs().endOf('month')]);
+  const [plDay, setPlDay] = useState(dayjs());
   const [plMonth, setPlMonth] = useState(dayjs());
+  const [plYear, setPlYear] = useState(dayjs());
   const [plTillDate, setPlTillDate] = useState(dayjs());
   const [plBrand, setPlBrand] = useState('All');
 
@@ -508,6 +536,7 @@ function App() {
       if (currentUser) {
         if (role === 'Owner' || role === 'Admin' || currentUser.role === 'Owner' || currentUser.role === 'Admin') {
           fetchAuditLogs();
+          fetchUsers();
         }
       }
     } catch (err) {
@@ -515,7 +544,7 @@ function App() {
       const errMsg = err.response?.data?.error || err.message || err.toString();
       notification.error({
         message: 'System Initialization & DB Connection Error',
-        description: `Could not load data from the local database server. Please ensure the PostgreSQL server is running (Vinayaga@4401 on amsam_db) and try again. Details: ${errMsg}`,
+        description: `Could not load data from the database server. Please verify the backend API and PostgreSQL database are running and try again. Details: ${errMsg}`,
         duration: 15,
         placement: 'top'
       });
@@ -555,9 +584,7 @@ function App() {
         setLedgerClassFilter('ALL');
       }
     }
-    // Persist registered users
-    localStorage.setItem('amsam_users', JSON.stringify(appUsers));
-  }, [appUsers, currentUser, apiBase]);
+  }, [currentUser, apiBase]);
 
   const getHeaderDateRange = () => {
     const today = dayjs();
@@ -876,42 +903,65 @@ function App() {
   const activePayments = isStrictJVOnly ? sellerPayments.filter(sp => sp.classification === 'JV') : sellerPayments;
   const periodPayments = formatDashboardValue(activePayments.filter(sp => dashInRange(sp.date)).reduce((sum, sp) => sum + (sp.amount || 0), 0));
 
-  // Dynamic cost-of-goods-sold and profit calculations
+  // Dynamic cost-of-goods-sold and profit calculations (strictly selected period only)
   const getPeriodProfit = () => {
-    const costMap = {};
-    products.forEach(p => {
-      const matchPurchases = activePurchases.filter(purch => 
-        (purch.brand || '').toLowerCase() === (p.brand || '').toLowerCase() && 
-        (purch.type || '').toLowerCase() === (p.type || '').toLowerCase()
+    const costTotals = {};
+    periodPurchases.forEach(purch => {
+      const key = `${(purch.brand || '').trim().toLowerCase()}_${(purch.type || '').trim().toLowerCase()}`;
+      if (!costTotals[key]) costTotals[key] = { bags: 0, cost: 0 };
+      const bags = parseFloat(purch.qtyBags || 0);
+      const amt = parseFloat(
+        purch.discountedAmount !== undefined && purch.discountedAmount !== null
+          ? purch.discountedAmount
+          : purch.amount || 0
       );
-      if (matchPurchases.length > 0) {
-        const totalBags = matchPurchases.reduce((acc, curr) => acc + curr.qtyBags, 0);
-        const totalCost = matchPurchases.reduce((acc, curr) => acc + (curr.discountedAmount !== undefined ? curr.discountedAmount : curr.amount || 0), 0);
-        costMap[`${(p.brand || '').toLowerCase()}_${(p.type || '').toLowerCase()}`] = totalBags > 0 ? (totalCost / totalBags) : 400;
-      } else {
-        costMap[`${(p.brand || '').toLowerCase()}_${(p.type || '').toLowerCase()}`] = null;
-      }
+      costTotals[key].bags += bags;
+      costTotals[key].cost += amt;
+    });
+
+    const costMap = {};
+    Object.keys(costTotals).forEach(key => {
+      costMap[key] = costTotals[key].bags > 0 ? costTotals[key].cost / costTotals[key].bags : null;
     });
 
     let revenue = 0;
     let cost = 0;
     let profit = 0;
+    let hasCostedRows = false;
+    const missingSet = new Set();
+
     periodSales.forEach(s => {
-      const brandKey = `${(s.brand || '').toLowerCase()}_${(s.type || '').toLowerCase()}`;
-      let cRate = costMap[brandKey];
+      const brandLabel = `${s.brand || 'N/A'} - ${s.type || 'N/A'}`;
+      const brandKey = `${(s.brand || '').trim().toLowerCase()}_${(s.type || '').trim().toLowerCase()}`;
+      const cRate = costMap[brandKey];
+      const saleAmt = parseFloat(s.amount || 0);
+      const qty = parseFloat(s.qtyBags || 0);
+
+      revenue += saleAmt;
       if (cRate === null || cRate === undefined) {
-        cRate = s.rate - 40 > 0 ? s.rate - 40 : s.rate * 0.90;
+        missingSet.add(brandLabel);
+        return;
       }
-      revenue += (s.amount || 0);
-      cost += (s.qtyBags || 0) * cRate;
-      profit += ((s.amount || 0) - (s.qtyBags || 0) * cRate);
+
+      hasCostedRows = true;
+      const saleCost = qty * cRate;
+      cost += saleCost;
+      profit += (saleAmt - saleCost);
     });
 
-    return { revenue, cost, profit };
+    return {
+      revenue: parseFloat(revenue.toFixed(2)),
+      cost: hasCostedRows ? parseFloat(cost.toFixed(2)) : null,
+      profit: hasCostedRows ? parseFloat(profit.toFixed(2)) : null,
+      salesCount: periodSales.length,
+      purchasesCount: periodPurchases.length,
+      missingPurchaseProducts: Array.from(missingSet),
+      hasCostedRows
+    };
   };
 
   const periodProfitStats = getPeriodProfit();
-  const periodProfit = formatDashboardValue(periodProfitStats.profit);
+  const periodProfit = periodProfitStats.profit !== null ? periodProfitStats.profit : null;
 
   // Global search logic
   React.useEffect(() => {
@@ -1409,93 +1459,165 @@ function App() {
     }
   };
 
-  const getProfitData = (filterMode = plFilterMode, range = plDateRange, month = plMonth, tillDate = plTillDate, brand = plBrand) => {
-    // 1. Filter activeSales by Date criteria
-    let filteredSales = activeSales;
-    
-    if (filterMode === 'range' && range && range[0] && range[1]) {
-      const start = range[0].format('YYYY-MM-DD');
-      const end = range[1].format('YYYY-MM-DD');
-      filteredSales = filteredSales.filter(s => s.date >= start && s.date <= end);
-    } else if (filterMode === 'month' && month) {
-      const monthStart = month.startOf('month').format('YYYY-MM-DD');
-      const monthEnd = month.endOf('month').format('YYYY-MM-DD');
-      filteredSales = filteredSales.filter(s => s.date >= monthStart && s.date <= monthEnd);
-    } else if (filterMode === 'upto' && tillDate) {
-      const upto = tillDate.format('YYYY-MM-DD');
-      filteredSales = filteredSales.filter(s => s.date <= upto);
-    }
+  const getProfitData = (
+    filterMode = plFilterMode,
+    range = plDateRange,
+    day = plDay,
+    month = plMonth,
+    year = plYear,
+    tillDate = plTillDate,
+    brand = plBrand
+  ) => {
+    const normalizeDateStr = (d) => (d ? String(d).split('T')[0] : '');
 
-    // 2. Filter by Brand if specified
-    if (brand && brand !== 'All') {
-      filteredSales = filteredSales.filter(s => s.brand && s.brand.toLowerCase() === brand.toLowerCase());
-    }
-
-    // Calculate average purchase cost per bag for each brand + type combination
-    const costMap = {};
-    products.forEach(p => {
-      const matchPurchases = activePurchases.filter(purch => 
-        purch.brand.toLowerCase() === p.brand.toLowerCase() && 
-        purch.type.toLowerCase() === p.type.toLowerCase()
-      );
-      if (matchPurchases.length > 0) {
-        const totalBags = matchPurchases.reduce((acc, curr) => acc + curr.qtyBags, 0);
-        const totalCost = matchPurchases.reduce((acc, curr) => acc + (curr.discountedAmount !== undefined ? curr.discountedAmount : curr.amount || 0), 0);
-        costMap[`${p.brand.toLowerCase()}_${p.type.toLowerCase()}`] = totalBags > 0 ? (totalCost / totalBags) : 400; // default 400
-      } else {
-        costMap[`${p.brand.toLowerCase()}_${p.type.toLowerCase()}`] = null;
+    const inSelectedPeriod = (dateStr) => {
+      const d = normalizeDateStr(dateStr);
+      if (!d) return false;
+      if (filterMode === 'range') {
+        if (!range || !range[0] || !range[1]) return true;
+        const start = range[0].format('YYYY-MM-DD');
+        const end = range[1].format('YYYY-MM-DD');
+        return d >= start && d <= end;
       }
+      if (filterMode === 'day' && day) {
+        return d === day.format('YYYY-MM-DD');
+      }
+      if (filterMode === 'month' && month) {
+        const monthStart = month.startOf('month').format('YYYY-MM-DD');
+        const monthEnd = month.endOf('month').format('YYYY-MM-DD');
+        return d >= monthStart && d <= monthEnd;
+      }
+      if (filterMode === 'year' && year) {
+        const yearStart = year.startOf('year').format('YYYY-MM-DD');
+        const yearEnd = year.endOf('year').format('YYYY-MM-DD');
+        return d >= yearStart && d <= yearEnd;
+      }
+      if (filterMode === 'upto' && tillDate) {
+        return d <= tillDate.format('YYYY-MM-DD');
+      }
+      return true;
+    };
+
+    const matchesBrand = (rec) => {
+      if (!brand || brand === 'All') return true;
+      return (rec.brand || '').trim().toLowerCase() === brand.trim().toLowerCase();
+    };
+
+    // 1. Filter BOTH sales AND purchases strictly by selected date criteria & brand
+    const filteredSales = activeSales.filter(s => inSelectedPeriod(s.date) && matchesBrand(s));
+    const filteredPurchases = activePurchases.filter(p => inSelectedPeriod(p.date) && matchesBrand(p));
+
+    // 2. Calculate weighted average purchase cost per bag strictly from purchases in this selected period
+    const costTotals = {};
+    filteredPurchases.forEach(purch => {
+      const key = `${(purch.brand || '').trim().toLowerCase()}_${(purch.type || '').trim().toLowerCase()}`;
+      if (!costTotals[key]) costTotals[key] = { bags: 0, cost: 0 };
+      const qty = parseFloat(purch.qtyBags || 0);
+      const amt = parseFloat(
+        purch.discountedAmount !== undefined && purch.discountedAmount !== null
+          ? purch.discountedAmount
+          : purch.amount || 0
+      );
+      costTotals[key].bags += qty;
+      costTotals[key].cost += amt;
+    });
+
+    const costMap = {};
+    Object.keys(costTotals).forEach(key => {
+      costMap[key] = costTotals[key].bags > 0 ? (costTotals[key].cost / costTotals[key].bags) : null;
     });
 
     let totalRevenue = 0;
+    let totalCalculatedRevenue = 0;
     let totalCost = 0;
     let totalProfit = 0;
     let totalBagsSold = 0;
+    let totalBagsPurchased = 0;
+    let hasCostedRows = false;
+    const missingPurchaseProductsSet = new Set();
+
+    filteredPurchases.forEach(purch => {
+      totalBagsPurchased += parseFloat(purch.qtyBags || 0);
+    });
 
     const items = filteredSales.map(sale => {
-      const brandKey = `${sale.brand.toLowerCase()}_${sale.type.toLowerCase()}`;
-      let purchaseCostRate = costMap[brandKey];
-      if (purchaseCostRate === null || purchaseCostRate === undefined) {
-        // Fallback: 10% margin or 40 rs less than sale rate
-        purchaseCostRate = sale.rate - 40 > 0 ? sale.rate - 40 : sale.rate * 0.90;
-      }
-      
-      const saleRevenue = sale.amount;
-      const saleCost = sale.qtyBags * purchaseCostRate;
-      const saleProfit = saleRevenue - saleCost;
-      const profitPerBag = sale.rate - purchaseCostRate;
+      const brandName = sale.brand || 'N/A';
+      const typeName = sale.type || 'N/A';
+      const brandKey = `${brandName.trim().toLowerCase()}_${typeName.trim().toLowerCase()}`;
+      const purchaseCostRate = costMap[brandKey];
+
+      const saleRevenue = parseFloat(sale.amount || 0);
+      const qtyBags = parseFloat(sale.qtyBags || 0);
+      const saleRate = parseFloat(sale.rate || 0);
 
       totalRevenue += saleRevenue;
+      totalBagsSold += qtyBags;
+
+      if (purchaseCostRate === null || purchaseCostRate === undefined) {
+        missingPurchaseProductsSet.add(`${brandName} - ${typeName}`);
+        return {
+          key: sale.key,
+          entryNo: sale.entryNo,
+          date: normalizeDateStr(sale.date),
+          customer: sale.customer,
+          brand: brandName,
+          type: typeName,
+          qtyBags,
+          rate: parseFloat(saleRate.toFixed(2)),
+          purchaseCostRate: null,
+          amount: parseFloat(saleRevenue.toFixed(2)),
+          costAmount: null,
+          profit: null,
+          profitPerBag: null,
+          hasPurchaseCost: false
+        };
+      }
+
+      hasCostedRows = true;
+      const saleCost = qtyBags * purchaseCostRate;
+      const saleProfit = saleRevenue - saleCost;
+      const profitPerBag = saleRate - purchaseCostRate;
+
+      totalCalculatedRevenue += saleRevenue;
       totalCost += saleCost;
       totalProfit += saleProfit;
-      totalBagsSold += sale.qtyBags;
 
       return {
         key: sale.key,
         entryNo: sale.entryNo,
-        date: sale.date,
+        date: normalizeDateStr(sale.date),
         customer: sale.customer,
-        brand: sale.brand,
-        type: sale.type,
-        qtyBags: sale.qtyBags,
-        rate: sale.rate,
+        brand: brandName,
+        type: typeName,
+        qtyBags,
+        rate: parseFloat(saleRate.toFixed(2)),
         purchaseCostRate: parseFloat(purchaseCostRate.toFixed(2)),
-        amount: saleRevenue,
+        amount: parseFloat(saleRevenue.toFixed(2)),
         costAmount: parseFloat(saleCost.toFixed(2)),
         profit: parseFloat(saleProfit.toFixed(2)),
-        profitPerBag: parseFloat(profitPerBag.toFixed(2))
+        profitPerBag: parseFloat(profitPerBag.toFixed(2)),
+        hasPurchaseCost: true
       };
     });
 
-    const avgMarginPercentage = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
+    const missingPurchaseProducts = Array.from(missingPurchaseProductsSet);
+    const hasIncompleteCost = missingPurchaseProducts.length > 0;
+    const avgMarginPercentage = totalCalculatedRevenue > 0 ? (totalProfit / totalCalculatedRevenue) * 100 : 0;
 
     return {
       items,
-      totalRevenue,
-      totalCost,
-      totalProfit,
+      salesCount: filteredSales.length,
+      purchasesCount: filteredPurchases.length,
       totalBagsSold,
-      avgMarginPercentage
+      totalBagsPurchased,
+      totalRevenue: parseFloat(totalRevenue.toFixed(2)),
+      totalCalculatedRevenue: parseFloat(totalCalculatedRevenue.toFixed(2)),
+      totalCost: hasCostedRows ? parseFloat(totalCost.toFixed(2)) : (filteredSales.length === 0 ? 0 : null),
+      totalProfit: hasCostedRows ? parseFloat(totalProfit.toFixed(2)) : (filteredSales.length === 0 ? 0 : null),
+      avgMarginPercentage: parseFloat(avgMarginPercentage.toFixed(2)),
+      missingPurchaseProducts,
+      hasIncompleteCost,
+      hasCostedRows
     };
   };
 
@@ -2312,7 +2434,7 @@ function App() {
       const base64 = e.target.result.split(',')[1];
       setExcelRestoreLoading(true);
       try {
-        await axios.post(`${apiBase}/backup/excel/import`, { fileData: base64 });
+        await axios.post(`${apiBase}/backup/excel/import`, { fileData: base64, confirmOverwrite: true });
         notification.success({ 
           message: 'Database Restored Successfully!',
           description: 'All records have been updated from your Excel backup.'
@@ -2356,75 +2478,87 @@ function App() {
     });
   };
 
-  // Login handler
+  // Login handler — always verifies credentials with backend & stores signed JWT
   const handleLogin = async (values) => {
     const { username, password, selectRole } = values;
+    const cleanInputUsername = String(username || '').trim();
 
     // Admin role requires typing JVadminMV explicitly
+    let verifyUsername = cleanInputUsername;
     if (selectRole === 'Admin') {
-      if (username === 'JVadminMV') {
-        try {
-          // Verify Admin credentials against the backend .env (never stored in source code)
-          const res = await axios.post(`${apiBase}/auth/verify`, { username: 'Meghavarshine', password });
-          if (res.data.success) {
-            const adminSession = { username: 'adminMV', role: 'Admin' };
-            setCurrentUser(adminSession);
-            setRole('Admin');
-            setActiveTab('0');
-            notification.success({ message: 'Welcome!', description: 'Logged in as Admin.' });
-            return;
-          }
-        } catch {
-          // fall through to generic error
-        }
-        notification.error({ message: 'Login Failed', description: 'Invalid Admin username or password.' });
-        return;
-      } else {
+      if (cleanInputUsername !== 'JVadminMV') {
         notification.error({ message: 'Login Failed', description: 'Invalid Admin username or password.' });
         return;
       }
+      verifyUsername = 'Meghavarshine';
     }
 
-    // 1. First check regular staff accounts stored in localStorage
-    const cleanInputUsername = String(username || '').trim();
-    const matchedUser = appUsers.find(u => {
-      const uName = String(u.username || '').trim();
-      const isNameMatch = uName === cleanInputUsername || 
-                          uName === `JV${cleanInputUsername}` || 
-                          (cleanInputUsername.startsWith('JV') && uName === cleanInputUsername.substring(2)) ||
-                          (uName.startsWith('JV') && cleanInputUsername === uName.substring(2));
-      return isNameMatch && u.password === password && u.role === selectRole;
-    });
-    if (matchedUser) {
-      const cleanUsername = matchedUser.username.startsWith('JV') ? matchedUser.username.substring(2) : matchedUser.username;
-      setCurrentUser({ ...matchedUser, username: cleanUsername });
-      setRole(matchedUser.role);
-      setActiveTab('0');
-      notification.success({ message: 'Welcome!', description: `Successfully logged in as ${selectRole}.` });
-      return;
-    }
-
-    // 2. Fall back: verify against secret users stored in backend .env
     try {
-      const res = await axios.post(`${apiBase}/auth/verify`, { username: cleanInputUsername, password });
-      if (res.data.success && res.data.user.role === selectRole) {
-        const { username: secretUsername, role: secretRole } = res.data.user;
-        const cleanSecretUser = secretUsername.startsWith('JV') ? secretUsername.substring(2) : secretUsername;
-        setCurrentUser({ username: cleanSecretUser, role: secretRole });
-        setRole(secretRole);
+      const res = await axios.post(`${apiBase}/auth/verify`, { username: verifyUsername, password });
+      if (res.data.success && res.data.token && res.data.user?.role === selectRole) {
+        const token = res.data.token;
+        const loggedInUser = selectRole === 'Admin'
+          ? { ...res.data.user, username: 'adminMV', role: 'Admin' }
+          : res.data.user;
+
+        // Set JWT synchronously before loadData() triggers via currentUser effect
+        sessionStorage.setItem('amsam_auth_token', token);
+        axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+        setAuthToken(token);
+        setCurrentUser(loggedInUser);
+        setRole(loggedInUser.role);
         setActiveTab('0');
-        notification.success({ message: 'Welcome!', description: `Successfully logged in as ${secretRole}.` });
+
+        // One-time migration of legacy localStorage staff accounts into hashed PostgreSQL User table
+        if (loggedInUser.role === 'Owner' || loggedInUser.role === 'Admin') {
+          try {
+            const legacyRaw = localStorage.getItem('amsam_users');
+            if (legacyRaw) {
+              const legacyUsers = JSON.parse(legacyRaw);
+              if (Array.isArray(legacyUsers) && legacyUsers.length > 0) {
+                const migRes = await axios.post(`${apiBase}/users/sync-legacy`, { users: legacyUsers });
+                if (migRes.data?.migrated > 0) {
+                  notification.info({
+                    message: 'Staff Accounts Secured',
+                    description: `Migrated ${migRes.data.migrated} existing staff account(s) to encrypted database storage.`
+                  });
+                }
+              }
+              localStorage.removeItem('amsam_users');
+            }
+          } catch (migErr) {
+            console.warn('Legacy user migration skipped:', migErr.message);
+          }
+        }
+
+        notification.success({ message: 'Welcome!', description: `Successfully logged in as ${loggedInUser.role}.` });
         return;
       }
-    } catch {
-      // backend unavailable or wrong credentials — fall through
+
+      if (res.data.success && res.data.user?.role !== selectRole) {
+        notification.error({ message: 'Login Failed', description: 'Selected role does not match this account.' });
+        return;
+      }
+    } catch (err) {
+      const status = err.response?.status;
+      const errMsg = err.response?.data?.error;
+      if (status === 429) {
+        notification.error({ message: 'Too Many Attempts', description: errMsg || 'Please try again in 15 minutes.' });
+        return;
+      }
+      if (!err.response) {
+        notification.error({ message: 'Server Unavailable', description: 'Could not reach the backend API server. Please ensure it is running.' });
+        return;
+      }
+      notification.error({ message: 'Login Failed', description: errMsg || 'Invalid username, role, or password.' });
+      return;
     }
 
     notification.error({ message: 'Login Failed', description: 'Invalid username, role, or password.' });
   };
 
-  // Registration handler for self-created passwords (Owner only creates user accounts)
-  const handleRegister = (values) => {
+  // User account creation/update (saved in PostgreSQL with scrypt-hashed passwords)
+  const handleRegister = async (values) => {
     const { username, password, selectRole } = values;
 
     if (selectRole === 'Admin') {
@@ -2432,41 +2566,40 @@ function App() {
       return;
     }
 
-    // For Owner role, silently prepend the secret prefix for internal storage
-    const storedUsername = selectRole === 'Owner' ? `JV${username}` : username;
-
-    if (editingUser) {
-      if (storedUsername !== editingUser.username) {
-        const exists = appUsers.some(u => u.username === storedUsername);
-        if (exists) {
-          notification.error({ message: 'Error', description: 'Username already exists.' });
-          return;
+    const cleanUsername = String(username || '').trim();
+    try {
+      if (editingUser) {
+        const payload = { username: cleanUsername, role: selectRole };
+        if (password && password.length > 0) {
+          payload.password = password;
         }
+        await axios.put(`${apiBase}/users/${editingUser.id}`, payload);
+        setEditingUser(null);
+        setRegisterVisible(false);
+        registerForm.resetFields();
+        await fetchUsers();
+        notification.success({ message: 'Success', description: 'User account updated securely!' });
+      } else {
+        await axios.post(`${apiBase}/users`, { username: cleanUsername, name: cleanUsername, password, role: selectRole });
+        setRegisterVisible(false);
+        registerForm.resetFields();
+        await fetchUsers();
+        notification.success({ message: 'Success', description: 'User account created securely!' });
       }
-      const updated = appUsers.map(u => 
-        u.username === editingUser.username ? { username: storedUsername, password, role: selectRole } : u
-      );
-      setAppUsers(updated);
-      setEditingUser(null);
-      setRegisterVisible(false);
-      registerForm.resetFields();
-      notification.success({ message: 'Success', description: 'User account updated successfully!' });
-    } else {
-      const exists = appUsers.some(u => u.username === storedUsername);
-      if (exists) {
-        notification.error({ message: 'Error', description: 'Username already exists.' });
-        return;
-      }
-      const newUser = { username: storedUsername, password, role: selectRole };
-      setAppUsers([...appUsers, newUser]);
-      setRegisterVisible(false);
-      registerForm.resetFields();
-      notification.success({ message: 'Success', description: 'User account created successfully!' });
+    } catch (err) {
+      notification.error({
+        message: 'User Save Failed',
+        description: err.response?.data?.error || err.message
+      });
     }
   };
 
   const handleLogout = () => {
+    sessionStorage.removeItem('amsam_auth_token');
+    delete axios.defaults.headers.common['Authorization'];
+    setAuthToken(null);
     setCurrentUser(null);
+    setAppUsers([]);
     setRole('Team');
     setActiveTab('0');
     loginForm.resetFields();
@@ -2993,16 +3126,35 @@ function App() {
               {/* 2. Main KPI Cards Grid (Row 2 - Profit & Lifetime Outstanding Accounts) */}
               <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
                 <Col xs={24} sm={24} md={8}>
-                  <div className="kpi-card" style={{ display: 'flex', alignItems: 'center', background: '#fff', borderRadius: 12, padding: 20, boxShadow: '0 4px 12px rgba(0,0,0,0.05)', border: '1px solid #f0f0f0', borderLeft: `4px solid ${periodProfit >= 0 ? '#52c41a' : '#f5222d'}` }}>
-                    <div className="kpi-icon" style={{ background: periodProfit >= 0 ? '#F6FFED' : '#FFF1F0', color: periodProfit >= 0 ? '#52c41a' : '#f5222d', fontSize: 24, borderRadius: 8, padding: 12, marginRight: 16 }}><LineChartOutlined /></div>
-                    <div className="kpi-info">
-                      <span style={{ fontSize: '12px', color: '#8C8C8C', display: 'block', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Net Profit (Period)</span>
-                      <strong style={{ fontSize: '20px', color: periodProfit >= 0 ? '#52c41a' : '#f5222d' }}>₹ {periodProfit.toLocaleString()}</strong>
-                      <span style={{ fontSize: '11px', color: '#8C8C8C', display: 'block', marginTop: 4 }}>
-                        Revenue minus estimated COGS
-                      </span>
-                    </div>
-                  </div>
+                  {(() => {
+                    const hasProfitValue = periodProfit !== null && periodProfit !== undefined;
+                    const isPositive = hasProfitValue && periodProfit >= 0;
+                    const borderColor = !hasProfitValue ? '#faad14' : (isPositive ? '#52c41a' : '#f5222d');
+                    const bgColor = !hasProfitValue ? '#FFFBE6' : (isPositive ? '#F6FFED' : '#FFF1F0');
+                    const hasMissingPurchases = periodProfitStats.missingPurchaseProducts.length > 0;
+                    let noteText = 'Period avg. purchase cost (excl. freight)';
+                    if (periodProfitStats.salesCount === 0) {
+                      noteText = 'No sales in selected period';
+                    } else if (!hasProfitValue) {
+                      noteText = 'No matching purchase in period — adjust filter';
+                    } else if (hasMissingPurchases) {
+                      noteText = `Partial: missing purchase for ${periodProfitStats.missingPurchaseProducts.length} item(s)`;
+                    }
+                    return (
+                      <div className="kpi-card" style={{ display: 'flex', alignItems: 'center', background: '#fff', borderRadius: 12, padding: 20, boxShadow: '0 4px 12px rgba(0,0,0,0.05)', border: '1px solid #f0f0f0', borderLeft: `4px solid ${borderColor}` }}>
+                        <div className="kpi-icon" style={{ background: bgColor, color: borderColor, fontSize: 24, borderRadius: 8, padding: 12, marginRight: 16 }}><LineChartOutlined /></div>
+                        <div className="kpi-info">
+                          <span style={{ fontSize: '12px', color: '#8C8C8C', display: 'block', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Net Profit (Period)</span>
+                          <strong style={{ fontSize: '20px', color: borderColor }}>
+                            {hasProfitValue ? `₹ ${periodProfit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'N/A'}
+                          </strong>
+                          <span style={{ fontSize: '11px', color: (!hasProfitValue || hasMissingPurchases) ? '#d46b08' : '#8C8C8C', display: 'block', marginTop: 4 }}>
+                            {noteText}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </Col>
                 <Col xs={24} sm={12} md={8}>
                   <div className="kpi-card" style={{ display: 'flex', alignItems: 'center', background: '#fff', borderRadius: 12, padding: 20, boxShadow: '0 4px 12px rgba(0,0,0,0.05)', border: '1px solid #f0f0f0' }}>
@@ -5922,16 +6074,26 @@ Please check the attached PDF for more details.`;
 
           {/* =================== 17. PROFIT & LOSS STATEMENT (RESTRICTED BY DEFAULT) =================== */}
           {activeTab === '17' && isTabVisible('17') && (() => {
-            const profitData = getProfitData(plFilterMode, plDateRange, plMonth, plTillDate, plBrand);
+            const profitData = getProfitData(plFilterMode, plDateRange, plDay, plMonth, plYear, plTillDate, plBrand);
 
             let periodSubtitle = 'All Recorded Dates';
             if (plFilterMode === 'range' && plDateRange && plDateRange[0] && plDateRange[1]) {
               periodSubtitle = `${plDateRange[0].format('DD-MM-YYYY')} to ${plDateRange[1].format('DD-MM-YYYY')}`;
+            } else if (plFilterMode === 'day' && plDay) {
+              periodSubtitle = plDay.format('DD-MM-YYYY');
             } else if (plFilterMode === 'month' && plMonth) {
               periodSubtitle = plMonth.format('MMMM YYYY');
+            } else if (plFilterMode === 'year' && plYear) {
+              periodSubtitle = `Year ${plYear.format('YYYY')}`;
             } else if (plFilterMode === 'upto' && plTillDate) {
               periodSubtitle = `Till Date: ${plTillDate.format('DD-MM-YYYY')}`;
             }
+
+            const brandLabel = plBrand === 'All' ? 'All Brands' : plBrand;
+            const hasMissingPurchases = profitData.missingPurchaseProducts.length > 0;
+            const profitValueColor = profitData.totalProfit === null
+              ? '#faad14'
+              : (profitData.totalProfit >= 0 ? '#10B981' : '#EF4444');
 
             return (
               <div>
@@ -5955,13 +6117,27 @@ Please check the attached PDF for more details.`;
                     <Space wrap align="center">
                       <div>
                         <Text strong style={{ fontSize: 12, display: 'block', color: 'var(--text-muted)' }}>Date Filter Mode:</Text>
-                        <Select value={plFilterMode} onChange={setPlFilterMode} style={{ width: 160 }}>
-                          <Select.Option value="range">Date Range</Select.Option>
+                        <Select value={plFilterMode} onChange={setPlFilterMode} style={{ width: 170 }}>
+                          <Select.Option value="day">Select Day</Select.Option>
                           <Select.Option value="month">Select Month</Select.Option>
+                          <Select.Option value="year">Select Year</Select.Option>
+                          <Select.Option value="range">Custom Date Range</Select.Option>
                           <Select.Option value="upto">Till Date</Select.Option>
                           <Select.Option value="all">All Dates</Select.Option>
                         </Select>
                       </div>
+
+                      {plFilterMode === 'day' && (
+                        <div>
+                          <Text strong style={{ fontSize: 12, display: 'block', color: 'var(--text-muted)' }}>Select Day:</Text>
+                          <DatePicker 
+                            value={plDay} 
+                            onChange={setPlDay} 
+                            format="DD-MM-YYYY" 
+                            allowClear={false}
+                          />
+                        </div>
+                      )}
 
                       {plFilterMode === 'range' && (
                         <div>
@@ -5983,6 +6159,19 @@ Please check the attached PDF for more details.`;
                             value={plMonth} 
                             onChange={setPlMonth} 
                             format="MMMM YYYY" 
+                            allowClear={false}
+                          />
+                        </div>
+                      )}
+
+                      {plFilterMode === 'year' && (
+                        <div>
+                          <Text strong style={{ fontSize: 12, display: 'block', color: 'var(--text-muted)' }}>Select Year:</Text>
+                          <DatePicker 
+                            picker="year" 
+                            value={plYear} 
+                            onChange={setPlYear} 
+                            format="YYYY" 
                             allowClear={false}
                           />
                         </div>
@@ -6020,7 +6209,9 @@ Please check the attached PDF for more details.`;
                         onClick={() => {
                           setPlFilterMode('range');
                           setPlDateRange([dayjs().startOf('month'), dayjs().endOf('month')]);
+                          setPlDay(dayjs());
                           setPlMonth(dayjs());
+                          setPlYear(dayjs());
                           setPlTillDate(dayjs());
                           setPlBrand('All');
                         }}
@@ -6036,38 +6227,103 @@ Please check the attached PDF for more details.`;
                     <Title level={3} style={{ margin: 0, color: '#1E5FA8' }}>{settings.companyName || 'AMSAM AGENCY'}</Title>
                     <div style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>PROFIT / LOSS & MARGIN STATEMENT</div>
                     <div style={{ fontSize: 12, marginTop: 4, color: '#475569' }}>
-                      Brand: <strong>{plBrand === 'All' ? 'All Brands' : plBrand}</strong> | Period: <strong>{periodSubtitle}</strong>
+                      Brand: <strong>{brandLabel}</strong> | Period: <strong>{periodSubtitle}</strong>
                     </div>
-                    <Text type="secondary" style={{ fontSize: 11 }}>Generated on: {dayjs().format('DD-MM-YYYY hh:mm A')}</Text>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      Generated on: {dayjs().format('DD-MM-YYYY hh:mm A')} • Avg. purchase cost uses only purchases in the selected period ({profitData.salesCount} sale, {profitData.purchasesCount} purchase entries)
+                    </Text>
                   </div>
+
+                  {/* Missing Data Validation Alerts */}
+                  {profitData.salesCount === 0 && profitData.purchasesCount === 0 && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      style={{ marginBottom: 16 }}
+                      message="No sales or purchase records found for the selected period"
+                      description={`0 sales and 0 purchases matched Period: ${periodSubtitle} | Brand: ${brandLabel}. Please adjust the date or brand filter.`}
+                    />
+                  )}
+
+                  {profitData.salesCount === 0 && profitData.purchasesCount > 0 && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      style={{ marginBottom: 16 }}
+                      message="No sales records found for the selected period"
+                      description={`0 sales matched Period: ${periodSubtitle} | Brand: ${brandLabel} (${profitData.purchasesCount} purchase record(s) found). Profit / Loss cannot be calculated without sales — please adjust the date or brand filter.`}
+                    />
+                  )}
+
+                  {profitData.salesCount > 0 && profitData.purchasesCount === 0 && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      style={{ marginBottom: 16 }}
+                      message="No purchase records found for the selected period"
+                      description={`Found ${profitData.salesCount} sale record(s), but 0 purchase records matched Period: ${periodSubtitle} | Brand: ${brandLabel}. Cost of Goods Sold and Net Profit cannot be calculated without purchase records. Adjust the date filter (for example, include the previous day) or check purchase entries.`}
+                    />
+                  )}
+
+                  {profitData.salesCount > 0 && profitData.purchasesCount > 0 && hasMissingPurchases && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      style={{ marginBottom: 16 }}
+                      message="Missing purchase records for some sold products in this period"
+                      description={`No purchase entries found in ${periodSubtitle} for: ${profitData.missingPurchaseProducts.join(', ')}. Cost of Goods Sold and Net Profit below exclude those rows instead of guessing a cost rate. Please adjust the date filter (e.g., include the previous day) or verify purchase entries.`}
+                    />
+                  )}
 
                 {/* Profit Metrics Grid */}
                 <Row gutter={16} style={{ marginBottom: 20 }}>
                   <Col span={6}>
                     <Card style={{ borderLeft: '4px solid #1E5FA8' }} bodyStyle={{ padding: '16px' }}>
                       <Statistic title="Total Bags Sold" value={profitData.totalBagsSold} suffix=" Bags" valueStyle={{ fontSize: '20px' }} />
+                      <div style={{ fontSize: '11px', marginTop: 4, color: 'var(--text-muted)' }}>
+                        Purchased in period: {profitData.totalBagsPurchased.toLocaleString()} Bags
+                      </div>
                     </Card>
                   </Col>
                   <Col span={6}>
                     <Card style={{ borderLeft: '4px solid #10B981' }} bodyStyle={{ padding: '16px' }}>
-                      <Statistic title="Total Sales Revenue" value={profitData.totalRevenue} prefix="₹ " valueStyle={{ fontSize: '20px' }} />
+                      <Statistic title="Total Sales Revenue" value={profitData.totalRevenue} precision={2} prefix="₹ " valueStyle={{ fontSize: '20px' }} />
                     </Card>
                   </Col>
                   <Col span={6}>
                     <Card style={{ borderLeft: '4px solid #EF4444' }} bodyStyle={{ padding: '16px' }}>
-                      <Statistic title="Cost of Goods Sold" value={profitData.totalCost} prefix="₹ " valueStyle={{ fontSize: '20px' }} />
+                      {profitData.totalCost === null ? (
+                        <Statistic title="Cost of Goods Sold" value="N/A" valueStyle={{ fontSize: '20px', color: '#faad14' }} />
+                      ) : (
+                        <Statistic title="Cost of Goods Sold" value={profitData.totalCost} precision={2} prefix="₹ " valueStyle={{ fontSize: '20px' }} />
+                      )}
+                      {hasMissingPurchases && profitData.totalCost !== null && (
+                        <div style={{ fontSize: '11px', marginTop: 4, color: '#d46b08' }}>Partial (excl. missing rows)</div>
+                      )}
                     </Card>
                   </Col>
                   <Col span={6}>
                     <Card style={{ borderLeft: '4px solid #8B5CF6' }} bodyStyle={{ padding: '16px' }}>
-                      <Statistic 
-                        title="Net Profit" 
-                        value={profitData.totalProfit} 
-                        prefix="₹ " 
-                        valueStyle={{ fontSize: '20px', color: profitData.totalProfit >= 0 ? '#10B981' : '#EF4444' }} 
-                      />
+                      {profitData.totalProfit === null ? (
+                        <Statistic title="Net Profit" value="N/A" valueStyle={{ fontSize: '20px', color: '#faad14' }} />
+                      ) : (
+                        <Statistic 
+                          title="Net Profit" 
+                          value={profitData.totalProfit} 
+                          precision={2}
+                          prefix="₹ " 
+                          valueStyle={{ fontSize: '20px', color: profitValueColor }} 
+                        />
+                      )}
                       <div style={{ fontSize: '12px', marginTop: 4, color: 'var(--text-muted)' }}>
-                        Margin: <span style={{ fontWeight: 600, color: profitData.totalProfit >= 0 ? '#10B981' : '#EF4444' }}>{profitData.avgMarginPercentage.toFixed(2)}%</span>
+                        {profitData.totalProfit === null ? (
+                          <span style={{ color: '#d46b08' }}>Missing purchase cost</span>
+                        ) : (
+                          <>
+                            Margin: <span style={{ fontWeight: 600, color: profitValueColor }}>{profitData.avgMarginPercentage.toFixed(2)}%</span>
+                            {hasMissingPurchases && <span style={{ fontSize: '11px', color: '#d46b08', marginLeft: 6 }}>(Partial)</span>}
+                          </>
+                        )}
                       </div>
                     </Card>
                   </Col>
@@ -6094,17 +6350,27 @@ Please check the attached PDF for more details.`;
                       { title: 'Customer', dataIndex: 'customer', key: 'customer', width: '18%', render: c => <span style={{ fontWeight: 600 }}>{c}</span> },
                       { title: 'Brand / Type', key: 'brandType', width: '15%', render: (_, rec) => `${rec.brand} - ${rec.type}` },
                       { title: 'Qty Bags', dataIndex: 'qtyBags', key: 'qtyBags', width: '9%', align: 'right', render: v => `${v} bags` },
-                      { title: 'Sale Rate', dataIndex: 'rate', width: '9%', align: 'right', render: v => `₹${v}` },
-                      { title: 'Cost Rate', dataIndex: 'purchaseCostRate', width: '9%', align: 'right', render: v => `₹${v}` },
-                      { title: 'Sales Revenue', dataIndex: 'amount', width: '10%', align: 'right', render: v => `₹${v.toLocaleString()}` },
+                      { title: 'Sale Rate', dataIndex: 'rate', width: '9%', align: 'right', render: v => `₹${Number(v || 0).toFixed(2)}` },
+                      { 
+                        title: 'Cost Rate', 
+                        dataIndex: 'purchaseCostRate', 
+                        width: '9%', 
+                        align: 'right', 
+                        render: v => (v === null || v === undefined)
+                          ? <Tag color="error" style={{ margin: 0, fontSize: 10 }}>No Purchase</Tag>
+                          : `₹${Number(v).toFixed(2)}`
+                      },
+                      { title: 'Sales Revenue', dataIndex: 'amount', width: '10%', align: 'right', render: v => `₹${Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
                       { 
                         title: 'Profit (₹)', 
                         dataIndex: 'profit', 
                         width: '11%',
                         align: 'right',
-                        render: (v, rec) => (
+                        render: (v, rec) => (v === null || v === undefined) ? (
+                          <span style={{ color: '#d46b08', fontSize: '11px', fontWeight: 600 }}>N/A</span>
+                        ) : (
                           <span style={{ color: v >= 0 ? '#10B981' : '#EF4444', fontWeight: 600 }}>
-                            ₹{v.toLocaleString()} <span style={{ fontSize: '10.5px', fontWeight: 'normal' }}>({((v / (rec.amount || 1)) * 100).toFixed(1)}%)</span>
+                            ₹{Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span style={{ fontSize: '10.5px', fontWeight: 'normal' }}>({((v / (rec.amount || 1)) * 100).toFixed(1)}%)</span>
                           </span>
                         ) 
                       }
@@ -6131,16 +6397,17 @@ Please check the attached PDF for more details.`;
                 <Tabs.TabPane tab="User List Directory" key="usersList">
                   <div className="content-card">
                     <Table 
-                      dataSource={appUsers} 
+                      dataSource={appUsers.filter(u => u.isActive !== false)}
+                      rowKey="id"
                       columns={[
                         { 
                           title: 'Username', 
                           dataIndex: 'username', 
                           key: 'username',
-                          render: (text) => text.startsWith('JV') ? text.substring(2) : text
+                          render: (text) => text && text.startsWith('JV') ? text.substring(2) : text
                         },
                         { title: 'Role / Designation', dataIndex: 'role', key: 'role', render: r => <Tag color={r === 'Owner' ? 'red' : r === 'Admin' ? 'blue' : 'green'}>{r}</Tag> },
-                        { title: 'Password', dataIndex: 'password', key: 'password', render: (p, rec) => rec.role === 'Admin' ? '•••••••• (Static)' : p },
+                        { title: 'Password', dataIndex: 'hasPassword', key: 'password', render: (hasPwd, rec) => rec.role === 'Admin' ? '•••••••• (.env protected)' : (hasPwd ? '•••••••• (Encrypted)' : 'Managed via .env') },
                         { title: 'Action', key: 'action', render: (_, rec) => (
                           rec.role !== 'Admin' && rec.username !== currentUser.username ? (
                             <Space>
@@ -6148,16 +6415,20 @@ Please check the attached PDF for more details.`;
                                 setEditingUser(rec);
                                 registerForm.setFieldsValue({
                                   selectRole: rec.role,
-                                  username: rec.username.startsWith('JV') ? rec.username.substring(2) : rec.username,
-                                  password: rec.password
+                                  username: rec.username && rec.username.startsWith('JV') ? rec.username.substring(2) : rec.username,
+                                  password: ''
                                 });
                                 setRegisterVisible(true);
                               }} />
                               <Button type="text" danger icon={<DeleteOutlined />} onClick={() => {
-                                confirmDelete('User Account', () => {
-                                  const updated = appUsers.filter(u => u.username !== rec.username);
-                                  setAppUsers(updated);
-                                  notification.success({ message: 'User Account Deleted' });
+                                confirmDelete('User Account', async () => {
+                                  try {
+                                    await axios.delete(`${apiBase}/users/${rec.id}`);
+                                    await fetchUsers();
+                                    notification.success({ message: 'User Account Deactivated' });
+                                  } catch (err) {
+                                    notification.error({ message: 'Delete Failed', description: err.response?.data?.error || err.message });
+                                  }
                                 });
                               }} />
                             </Space>
@@ -8316,8 +8587,12 @@ Please check the attached PDF for more details.`;
           <Form.Item label="Username" name="username" rules={[{ required: true }]}>
             <Input placeholder="Enter username (e.g. megha)" />
           </Form.Item>
-          <Form.Item label={editingUser ? "New Password" : "Create Password"} name="password" rules={[{ required: true, message: 'Password is required' }]}>
-            <Input.Password placeholder="Enter security password" />
+          <Form.Item
+            label={editingUser ? "New Password (leave blank to keep current)" : "Create Password"}
+            name="password"
+            rules={editingUser ? [{ min: 8, message: 'Password must be at least 8 characters' }] : [{ required: true, message: 'Password is required' }, { min: 8, message: 'Password must be at least 8 characters' }]}
+          >
+            <Input.Password placeholder={editingUser ? "Leave blank to keep existing password" : "Minimum 8 characters"} />
           </Form.Item>
           <Form.Item>
             <Button type="primary" htmlType="submit" block>{editingUser ? "Save User Account" : "Register Account"}</Button>

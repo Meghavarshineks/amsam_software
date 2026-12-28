@@ -6,9 +6,155 @@ const XLSX = require('xlsx');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { exec } = require('child_process');
 
 dotenv.config();
+
+/* ==========================================
+   SECURITY HELPERS (Built-in Node crypto — $0, zero extra deps)
+   ========================================== */
+const JWT_SECRET = process.env.JWT_SECRET || (() => {
+  const generated = crypto.randomBytes(48).toString('hex');
+  console.warn('[SECURITY WARNING] JWT_SECRET is not set in .env. Using a temporary secret — set JWT_SECRET in .env / Railway env vars so logins persist across restarts.');
+  return generated;
+})();
+const JWT_EXPIRES_IN_HOURS = Math.max(1, parseInt(process.env.JWT_EXPIRES_IN_HOURS || '12', 10) || 12);
+
+function base64UrlEncode(input) {
+  return Buffer.from(input).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function base64UrlDecode(input) {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64').toString('utf8');
+}
+
+function safeEqualText(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a || '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b || '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || !password) return false;
+  const parts = String(storedHash).split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, originalHex] = parts;
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  const original = Buffer.from(originalHex, 'hex');
+  if (derived.length !== original.length) return false;
+  return crypto.timingSafeEqual(derived, original);
+}
+
+function signToken(payload) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const body = base64UrlEncode(JSON.stringify({
+    ...payload,
+    iat: nowSec,
+    exp: nowSec + JWT_EXPIRES_IN_HOURS * 3600
+  }));
+  const signature = crypto
+    .createHmac('sha256', JWT_SECRET)
+    .update(`${header}.${body}`)
+    .digest('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  return `${header}.${body}.${signature}`;
+}
+
+function verifyToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', JWT_SECRET)
+    .update(`${header}.${body}`)
+    .digest('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  if (!safeEqualText(sig, expectedSig)) return null;
+  try {
+    const payload = JSON.parse(base64UrlDecode(body));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload.exp || payload.exp < nowSec) return null;
+    if (!payload.username || !payload.role) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+// Simple login rate limiter (max 12 failed attempts per 15 min per username only — shared office PC friendly)
+const loginAttempts = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILS = 12;
+
+function getLoginRateKey(username) {
+  return String(username || '').toLowerCase().trim();
+}
+
+function isLoginRateLimited(key) {
+  const rec = loginAttempts.get(key);
+  if (!rec) return false;
+  if (Date.now() - rec.firstAttemptAt > LOGIN_WINDOW_MS) {
+    loginAttempts.delete(key);
+    return false;
+  }
+  return rec.count >= LOGIN_MAX_FAILS;
+}
+
+function recordLoginFailure(key) {
+  const now = Date.now();
+  const rec = loginAttempts.get(key);
+  if (!rec || now - rec.firstAttemptAt > LOGIN_WINDOW_MS) {
+    loginAttempts.set(key, { count: 1, firstAttemptAt: now });
+  } else {
+    rec.count += 1;
+  }
+}
+
+function clearLoginFailures(key) {
+  loginAttempts.delete(key);
+}
+
+function requireAuth(req, res, next) {
+  const authHeader = req.headers['authorization'] || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Authentication required. Please log in.' });
+  }
+  const token = authHeader.slice(7).trim();
+  const decoded = verifyToken(token);
+  if (!decoded) {
+    return res.status(401).json({ error: 'Invalid or expired session. Please log in again.' });
+  }
+  req.user = {
+    username: decoded.username,
+    role: decoded.role,
+    name: decoded.name || decoded.username
+  };
+  next();
+}
+
+function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({ error: 'Access denied. Insufficient permissions.' });
+    }
+    next();
+  };
+}
 
 function getWritableBackupFolder(preferredPath) {
   const candidates = [
@@ -38,81 +184,356 @@ const app = express();
 const prisma = new PrismaClient();
 const PORT = process.env.PORT || 3001;
 
-app.use(cors());
-app.use(express.json({ limit: '100mb' }));
-app.use(express.urlencoded({ limit: '100mb', extended: true }));
+app.disable('x-powered-by');
 
-// Middleware to dynamically sync logged-in users to local DB User table
-app.use(async (req, res, next) => {
-  const username = req.headers['x-user-username'];
-  const role = req.headers['x-user-role'];
-  const name = req.headers['x-user-name'];
-  
-  if (username) {
-    try {
-      const cleanUsername = String(username).trim();
-      const cleanRole = String(role || 'Team').trim();
-      const cleanName = String(name || username).trim();
-      
-      const user = await prisma.user.findUnique({ where: { username: cleanUsername } });
-      if (!user) {
-        await prisma.user.create({
-          data: {
-            username: cleanUsername,
-            name: cleanName,
-            role: cleanRole,
-            passwordHash: ''
-          }
-        });
-      } else if (user.role !== cleanRole || user.name !== cleanName) {
-        await prisma.user.update({
-          where: { username: cleanUsername },
-          data: { role: cleanRole, name: cleanName }
-        });
-      }
-    } catch (e) {
-      console.error("Error syncing request user:", e);
-    }
-  }
+// Basic security headers
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
 
-// Basic health check route
+// Restricted CORS allowlist (set ALLOWED_ORIGINS comma-separated in .env / Railway)
+const defaultAllowedOrigins = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:3001',
+  'http://127.0.0.1:3001'
+];
+const envAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
+const allowedOrigins = new Set([...defaultAllowedOrigins, ...envAllowedOrigins]);
+const allowElectronFileOrigin = process.env.ALLOW_ELECTRON_FILE_ORIGIN !== 'false';
+
+app.use(cors({
+  origin: (origin, callback) => {
+    // Allow non-browser / same-origin requests (no Origin header)
+    if (!origin) return callback(null, true);
+    // Allow packaged Electron file:// window origin ('null') unless explicitly disabled
+    if (origin === 'null' && allowElectronFileOrigin) return callback(null, true);
+    if (allowedOrigins.has(origin)) return callback(null, true);
+    return callback(new Error(`CORS blocked for origin: ${origin}`), false);
+  },
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization']
+}));
+
+app.use(express.json({ limit: '100mb' }));
+app.use(express.urlencoded({ limit: '100mb', extended: true }));
+
+// Basic health check route (public)
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'Amsam Agency API is running' });
 });
 
 /* ==========================================
-   SECRET USER AUTH VERIFY API
-   Credentials are stored in .env only — never in source code
+   AUTH VERIFY / LOGIN API (JWT + Rate Limit + scrypt)
+   Checks both .env SECRET_USER_* accounts and hashed DB User accounts
    ========================================== */
-app.post('/api/auth/verify', (req, res) => {
-  const { username, password } = req.body;
+app.post('/api/auth/verify', async (req, res) => {
+  const { username, password } = req.body || {};
   if (!username || !password) {
-    return res.status(400).json({ success: false });
+    return res.status(400).json({ success: false, error: 'Username and password are required.' });
   }
 
-  // Read secret users from environment variables
-  const secretUsers = [
-    process.env.SECRET_USER_1,
-    process.env.SECRET_USER_2,
-    process.env.SECRET_USER_3
-  ]
-    .filter(Boolean)
-    .map(entry => {
-      const parts = entry.split(':');
-      return { username: parts[0], role: parts[1], password: parts[2] };
-    });
-
   const cleanUser = String(username).trim();
-  const matched = secretUsers.find(
-    u => (u.username === cleanUser || u.username === `JV${cleanUser}` || (cleanUser.startsWith('JV') && u.username === cleanUser.substring(2))) && u.password === password
-  );
+  const rateKey = getLoginRateKey(cleanUser);
+  if (isLoginRateLimited(rateKey)) {
+    return res.status(429).json({
+      success: false,
+      error: 'Too many failed login attempts. Please try again in 15 minutes.'
+    });
+  }
 
-  if (matched) {
-    res.json({ success: true, user: { username: matched.username, role: matched.role } });
-  } else {
-    res.status(401).json({ success: false });
+  try {
+    // 1. Check secret users from environment variables (.env / Railway)
+    const secretUsers = [
+      process.env.SECRET_USER_1,
+      process.env.SECRET_USER_2,
+      process.env.SECRET_USER_3
+    ]
+      .filter(Boolean)
+      .map(entry => {
+        const parts = entry.split(':');
+        return { username: parts[0], role: parts[1], password: parts.slice(2).join(':') };
+      });
+
+    const matchedSecret = secretUsers.find(
+      u => (u.username === cleanUser || u.username === `JV${cleanUser}` || (cleanUser.startsWith('JV') && u.username === cleanUser.substring(2)))
+        && safeEqualText(u.password, password)
+    );
+
+    let verifiedUser = null;
+
+    if (matchedSecret) {
+      const displayUsername = matchedSecret.username.startsWith('JV')
+        ? matchedSecret.username.substring(2)
+        : matchedSecret.username;
+      verifiedUser = {
+        username: displayUsername,
+        role: matchedSecret.role,
+        name: displayUsername
+      };
+    } else {
+      // 2. Check PostgreSQL User table with scrypt password hashing
+      const candidateUsernames = Array.from(new Set([
+        cleanUser,
+        cleanUser.startsWith('JV') ? cleanUser.substring(2) : `JV${cleanUser}`
+      ]));
+
+      const dbUser = await prisma.user.findFirst({
+        where: { username: { in: candidateUsernames } }
+      });
+
+      if (dbUser && dbUser.isActive && verifyPassword(password, dbUser.passwordHash)) {
+        const displayUsername = dbUser.username.startsWith('JV')
+          ? dbUser.username.substring(2)
+          : dbUser.username;
+        verifiedUser = {
+          username: displayUsername,
+          role: dbUser.role,
+          name: dbUser.name || displayUsername
+        };
+      }
+    }
+
+    if (!verifiedUser) {
+      recordLoginFailure(rateKey);
+      return res.status(401).json({ success: false, error: 'Invalid username or password.' });
+    }
+
+    clearLoginFailures(rateKey);
+
+    // Ensure user exists in User table for audit logging (never stores plaintext passwords)
+    try {
+      const existing = await prisma.user.findUnique({ where: { username: verifiedUser.username } });
+      if (!existing) {
+        await prisma.user.create({
+          data: {
+            username: verifiedUser.username,
+            name: verifiedUser.name,
+            role: verifiedUser.role,
+            passwordHash: ''
+          }
+        });
+      }
+    } catch (syncErr) {
+      console.error('Error ensuring audit user record:', syncErr.message);
+    }
+
+    const token = signToken(verifiedUser);
+    return res.json({
+      success: true,
+      token,
+      expiresInHours: JWT_EXPIRES_IN_HOURS,
+      user: verifiedUser
+    });
+  } catch (err) {
+    console.error('Auth error:', err);
+    return res.status(500).json({ success: false, error: 'Authentication service error.' });
+  }
+});
+
+// Protect EVERY remaining /api/* route with JWT verification (never trusts spoofable x-user-* headers)
+app.use('/api', requireAuth);
+
+/* ==========================================
+   USER MANAGEMENT API (Owner & Admin Only, Hashed Passwords)
+   ========================================== */
+app.get('/api/users', requireRole('Owner', 'Admin'), async (req, res) => {
+  try {
+    const users = await prisma.user.findMany({
+      select: {
+        id: true,
+        username: true,
+        name: true,
+        role: true,
+        isActive: true,
+        passwordHash: true,
+        createdAt: true,
+        updatedAt: true
+      },
+      orderBy: { username: 'asc' }
+    });
+    res.json(users.map(u => ({
+      id: u.id,
+      username: u.username,
+      name: u.name,
+      role: u.role,
+      isActive: u.isActive,
+      hasPassword: Boolean(u.passwordHash),
+      createdAt: u.createdAt,
+      updatedAt: u.updatedAt
+    })));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/users', requireRole('Owner', 'Admin'), async (req, res) => {
+  try {
+    const { username, name, password, role } = req.body || {};
+    const cleanUsername = String(username || '').trim();
+    const cleanRole = String(role || 'Team').trim();
+
+    if (!cleanUsername || !password) {
+      return res.status(400).json({ error: 'Username and password are required.' });
+    }
+    if (!['Owner', 'Team'].includes(cleanRole)) {
+      return res.status(400).json({ error: 'Only Owner or Team accounts can be created.' });
+    }
+    if (String(password).length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+    }
+
+    const storedUsername = cleanUsername.startsWith('JV') ? cleanUsername.substring(2) : cleanUsername;
+    const existing = await prisma.user.findUnique({ where: { username: storedUsername } });
+    if (existing && existing.passwordHash) {
+      return res.status(409).json({ error: 'Username already exists.' });
+    }
+
+    const saved = existing
+      ? await prisma.user.update({
+          where: { id: existing.id },
+          data: {
+            name: String(name || storedUsername).trim(),
+            role: cleanRole,
+            passwordHash: hashPassword(password),
+            isActive: true
+          },
+          select: { id: true, username: true, name: true, role: true, isActive: true }
+        })
+      : await prisma.user.create({
+          data: {
+            username: storedUsername,
+            name: String(name || storedUsername).trim(),
+            role: cleanRole,
+            passwordHash: hashPassword(password),
+            isActive: true
+          },
+          select: { id: true, username: true, name: true, role: true, isActive: true }
+        });
+
+    await logAction(req.user.username, 'CREATE_USER', `Created/updated user account ${saved.username} (${saved.role})`);
+    res.status(201).json({ ...saved, hasPassword: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/users/:id', requireRole('Owner', 'Admin'), async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (isNaN(id)) return res.status(400).json({ error: 'Invalid user ID.' });
+
+    const { username, name, password, role, isActive } = req.body || {};
+    const target = await prisma.user.findUnique({ where: { id } });
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    if (target.role === 'Admin') return res.status(403).json({ error: 'Admin account cannot be modified here.' });
+
+    const data = {};
+    if (username !== undefined) {
+      const cleanU = String(username).trim();
+      data.username = cleanU.startsWith('JV') ? cleanU.substring(2) : cleanU;
+    }
+    if (name !== undefined) data.name = String(name).trim();
+    if (role !== undefined) {
+      if (!['Owner', 'Team'].includes(String(role).trim())) {
+        return res.status(400).json({ error: 'Role must be Owner or Team.' });
+      }
+      data.role = String(role).trim();
+    }
+    if (isActive !== undefined) data.isActive = Boolean(isActive);
+    if (password !== undefined && String(password).length > 0) {
+      if (String(password).length < 8) {
+        return res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+      }
+      data.passwordHash = hashPassword(password);
+    }
+
+    const updated = await prisma.user.update({
+      where: { id },
+      data,
+      select: { id: true, username: true, name: true, role: true, isActive: true }
+    });
+    await logAction(req.user.username, 'UPDATE_USER', `Updated user account ${updated.username} (${updated.role})`);
+    res.json({ ...updated, hasPassword: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/users/:id', requireRole('Owner', 'Admin'), async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (isNaN(id)) return res.status(400).json({ error: 'Invalid user ID.' });
+
+    const target = await prisma.user.findUnique({ where: { id } });
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    if (target.role === 'Admin') return res.status(403).json({ error: 'Admin account cannot be deleted.' });
+    if (target.username === req.user.username) {
+      return res.status(400).json({ error: 'You cannot delete your own logged-in account.' });
+    }
+
+    await prisma.user.update({
+      where: { id },
+      data: { isActive: false, passwordHash: '' }
+    });
+    await logAction(req.user.username, 'DEACTIVATE_USER', `Deactivated user account ${target.username}`);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// One-time authenticated migration helper for legacy localStorage staff accounts
+app.post('/api/users/sync-legacy', requireRole('Owner', 'Admin'), async (req, res) => {
+  try {
+    const { users } = req.body || {};
+    if (!Array.isArray(users)) return res.status(400).json({ error: 'users array required' });
+
+    let migrated = 0;
+    for (const u of users) {
+      const rawName = String(u.username || '').trim();
+      const cleanName = rawName.startsWith('JV') ? rawName.substring(2) : rawName;
+      const role = String(u.role || 'Team').trim();
+      const pwd = String(u.password || '');
+      if (!cleanName || !pwd || !['Owner', 'Team'].includes(role)) continue;
+
+      const existing = await prisma.user.findUnique({ where: { username: cleanName } });
+      if (!existing) {
+        await prisma.user.create({
+          data: {
+            username: cleanName,
+            name: cleanName,
+            role,
+            passwordHash: hashPassword(pwd),
+            isActive: true
+          }
+        });
+        migrated += 1;
+      } else if (!existing.passwordHash) {
+        await prisma.user.update({
+          where: { id: existing.id },
+          data: {
+            role,
+            passwordHash: hashPassword(pwd),
+            isActive: true
+          }
+        });
+        migrated += 1;
+      }
+    }
+
+    if (migrated > 0) {
+      await logAction(req.user.username, 'SYNC_LEGACY_USERS', `Migrated ${migrated} legacy user account(s) to hashed DB storage`);
+    }
+    res.json({ success: true, migrated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -142,7 +563,7 @@ function getLocalDateString() {
   return adjustedDate.toISOString().split('T')[0];
 }
 
-app.get('/api/audit-logs', async (req, res) => {
+app.get('/api/audit-logs', requireRole('Owner', 'Admin'), async (req, res) => {
   try {
     const list = await prisma.auditLog.findMany({
       include: {
@@ -759,7 +1180,7 @@ app.get('/api/customers', async (req, res) => {
 app.post('/api/customers', async (req, res) => {
   try {
     const { name, phone, phoneSecondary, address, type, creditLimit, openingBalance, notes, salespersonId, balance } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     
     let code = '';
     let counter = await prisma.customer.count() + 1;
@@ -803,7 +1224,7 @@ app.put('/api/customers/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const { name, phone, phoneSecondary, address, type, creditLimit, openingBalance, notes, salespersonId, balance } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     
     const data = {
       name, phone, phoneSecondary, address,
@@ -829,7 +1250,7 @@ app.put('/api/customers/:id', async (req, res) => {
 app.delete('/api/customers/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const deleted = await prisma.customer.delete({ where: { id } });
     await logAction(username, 'DELETE_CUSTOMER', `Deleted customer ${deleted.name} (${deleted.code})`);
     res.json({ success: true });
@@ -872,7 +1293,7 @@ app.get('/api/sellers', async (req, res) => {
 app.post('/api/sellers', async (req, res) => {
   try {
     const { name, phone, city, gst, brands, notes, openingBalance, debitLimit, email, balance } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     
     let code = '';
     let counter = await prisma.seller.count() + 1;
@@ -917,7 +1338,7 @@ app.put('/api/sellers/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const { name, phone, city, gst, brands, notes, openingBalance, debitLimit, email, balance } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     
     const data = {
       name, phone, address: city, gstin: gst, brandsSupplied: brands, notes, email
@@ -940,7 +1361,7 @@ app.put('/api/sellers/:id', async (req, res) => {
 app.delete('/api/sellers/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const deleted = await prisma.seller.delete({ where: { id } });
     await logAction(username, 'DELETE_SUPPLIER', `Deleted supplier ${deleted.name} (${deleted.code})`);
     res.json({ success: true });
@@ -1011,7 +1432,7 @@ app.get('/api/sales', async (req, res) => {
 app.post('/api/sales', async (req, res) => {
   try {
     const { classification, date, customerId, items, brand, type, qtyBags, rate, vehicleNo, remarks, despatchFrom, salespersonId, createdBy, freightRate, unloadingRate } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const cId = parseInt(customerId);
     const isCashPay = cId === 1;
 
@@ -1152,7 +1573,7 @@ app.put('/api/sales/:id', async (req, res) => {
     console.log("DEBUG PUT /api/sales payload:", JSON.stringify(req.body, null, 2));
     const id = parseInt(req.params.id);
     const { date, customerId, items, qtyBags, rate, vehicleNo, remarks, despatchFrom, salespersonId, freightRate, unloadingRate } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const cId = parseInt(customerId);
 
     // Verify that the customer exists
@@ -1276,7 +1697,7 @@ app.put('/api/sales/:id', async (req, res) => {
 app.delete('/api/sales/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const sale = await prisma.sale.findUnique({
       where: { id },
       include: { items: true }
@@ -1465,7 +1886,7 @@ app.get('/api/purchases', async (req, res) => {
 app.post('/api/purchases', async (req, res) => {
   try {
     const { classification, date, sellerId, customerId, invoiceNo, vehicleNo, despatchFrom, remarks, createdBy, items } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const sId = parseInt(sellerId);
     
     let totalAmt = 0;
@@ -1582,7 +2003,7 @@ app.put('/api/purchases/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const { classification, date, sellerId, customerId, invoiceNo, vehicleNo, despatchFrom, remarks, items } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
 
     // Backward compatibility check
     let itemsArray = items;
@@ -1688,7 +2109,7 @@ app.put('/api/purchases/:id', async (req, res) => {
 app.delete('/api/purchases/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const purchase = await prisma.purchase.findUnique({ where: { id } });
     await prisma.purchase.delete({ where: { id } });
 
@@ -1743,7 +2164,7 @@ app.get('/api/receipts', async (req, res) => {
 app.post('/api/receipts', async (req, res) => {
   try {
     const { classification, date, customerId, amount, mode, bankAccountId, bankName, reference, createdBy } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     let amt = parseFloat(amount);
     if (isNaN(amt)) amt = 0;
     const cId = parseInt(customerId);
@@ -1784,7 +2205,7 @@ app.put('/api/receipts/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const { date, customerId, amount, mode, bankAccountId, bankName, reference } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     let amt = parseFloat(amount);
     if (isNaN(amt)) amt = 0;
     const bAccId = bankAccountId ? parseInt(bankAccountId) : null;
@@ -1841,7 +2262,7 @@ app.put('/api/receipts/:id', async (req, res) => {
 app.delete('/api/receipts/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const r = await prisma.transaction.findUnique({ where: { id } });
     await prisma.transaction.delete({ where: { id } });
 
@@ -1897,7 +2318,7 @@ app.get('/api/seller-payments', async (req, res) => {
 app.post('/api/seller-payments', async (req, res) => {
   try {
     const { date, sellerId, amount, mode, bankAccountId, bankDetails, reference, createdBy } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     let amt = parseFloat(amount);
     if (isNaN(amt)) amt = 0;
     const sId = parseInt(sellerId);
@@ -1941,7 +2362,7 @@ app.put('/api/seller-payments/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const { date, sellerId, amount, mode, bankAccountId, bankDetails, reference } = req.body;
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     let amt = parseFloat(amount);
     if (isNaN(amt)) amt = 0;
     const sId = parseInt(sellerId);
@@ -1993,7 +2414,7 @@ app.put('/api/seller-payments/:id', async (req, res) => {
 app.delete('/api/seller-payments/:id', async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const username = req.headers['x-user-username'] || '';
+    const username = req.user.username;
     const pay = await prisma.transaction.findUnique({ where: { id } });
     
     const sId = pay.sellerId;
@@ -2394,7 +2815,7 @@ app.get('/api/settings', async (req, res) => {
   }
 });
 
-app.post('/api/settings', async (req, res) => {
+app.post('/api/settings', requireRole('Owner', 'Admin'), async (req, res) => {
   try {
     const settings = req.body;
     for (const key of Object.keys(settings)) {
@@ -2418,7 +2839,7 @@ app.post('/api/settings', async (req, res) => {
 /* ==========================================
    SQL DATABASE BACKUP API (pg_dump)
    ========================================== */
-app.post('/api/backup', async (req, res) => {
+app.post('/api/backup', requireRole('Owner', 'Admin'), async (req, res) => {
   try {
     const list = await prisma.settings.findMany();
     const settings = {};
@@ -2608,7 +3029,7 @@ function sanitizeCellValue(val) {
 /* ==========================================
    EXCEL BACKUP & IMPORT/RESTORE API
    ========================================== */
-app.get('/api/backup/excel', async (req, res) => {
+app.get('/api/backup/excel', requireRole('Owner', 'Admin'), async (req, res) => {
   try {
     const tables = [
       { name: 'User', model: prisma.user },
@@ -2892,9 +3313,15 @@ function sanitizeImportRow(tableName, rawRow) {
   return hasValidField ? sanitized : null;
 }
 
-app.post('/api/backup/excel/import', async (req, res) => {
+app.post('/api/backup/excel/import', requireRole('Owner', 'Admin'), async (req, res) => {
+  if (process.env.ALLOW_EXCEL_IMPORT === 'false') {
+    return res.status(403).json({ error: 'Excel database import is disabled on this server for safety.' });
+  }
   try {
-    const { fileData } = req.body;
+    const { fileData, confirmOverwrite } = req.body || {};
+    if (confirmOverwrite !== true) {
+      return res.status(400).json({ error: 'Missing overwrite confirmation (confirmOverwrite: true).' });
+    }
     if (!fileData) return res.status(400).json({ error: "Missing Excel fileData payload" });
 
     const buf = Buffer.from(fileData, 'base64');
@@ -3339,7 +3766,7 @@ async function recalculateAllBalances() {
   }
 }
 
-app.post('/api/system/recalculate-balances', async (req, res) => {
+app.post('/api/system/recalculate-balances', requireRole('Owner', 'Admin'), async (req, res) => {
   try {
     const result = await recalculateAllBalances();
     res.json(result);
